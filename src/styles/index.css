@@ -1,0 +1,195 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="black"] {
+  --bg: #000000;
+  --bg-elevated: #080808;
+  --bg-surface: rgba(255, 255, 255, 0.03);
+  --bg-surface-hover: rgba(255, 255, 255, 0.07);
+  --bg-pill: rgba(255, 255, 255, 0.05);
+  --fg: #ffffff;
+  --fg-muted: rgba(255, 255, 255, 0.55);
+  --fg-subtle: rgba(255, 255, 255, 0.34);
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --glow-soft: rgba(255, 255, 255, 0.16);
+  --glow-rim: rgba(255, 255, 255, 0.28);
+  --horizon-fade: #000000;
+  --invert-bg: #ffffff;
+  --invert-fg: #000000;
+  --scrim: rgba(0, 0, 0, 0.72);
+  color-scheme: dark;
+}
+
+[data-theme="white"] {
+  --bg: #ffffff;
+  --bg-elevated: #f8f8f8;
+  --bg-surface: rgba(0, 0, 0, 0.03);
+  --bg-surface-hover: rgba(0, 0, 0, 0.06);
+  --bg-pill: rgba(0, 0, 0, 0.045);
+  --fg: #000000;
+  --fg-muted: rgba(0, 0, 0, 0.55);
+  --fg-subtle: rgba(0, 0, 0, 0.36);
+  --border: rgba(0, 0, 0, 0.09);
+  --border-strong: rgba(0, 0, 0, 0.2);
+  --glow-soft: rgba(0, 0, 0, 0.1);
+  --glow-rim: rgba(0, 0, 0, 0.18);
+  --horizon-fade: #ffffff;
+  --invert-bg: #000000;
+  --invert-fg: #ffffff;
+  --scrim: rgba(255, 255, 255, 0.78);
+  color-scheme: light;
+}
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+    border-color: var(--border);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg);
+    color: var(--fg);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text',
+      'Helvetica Neue', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+    transition: background-color 280ms cubic-bezier(0.22, 1, 0.36, 1),
+      color 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  button,
+  input,
+  select {
+    font-family: inherit;
+    color: inherit;
+  }
+}
+
+/* Protected cover art: no drag, no callout, no selection */
+.vanta-cover-protected {
+  -webkit-user-drag: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  pointer-events: none;
+}
+
+/* Minimal monochrome range inputs (seek bar, volume, EQ) */
+.vanta-range {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.vanta-range:focus {
+  outline: none;
+}
+
+.vanta-range::-webkit-slider-runnable-track {
+  height: 2px;
+  border-radius: 9999px;
+  background: var(--border-strong);
+}
+
+.vanta-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 9999px;
+  background: var(--fg);
+  margin-top: -4.5px;
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 140ms ease;
+}
+
+.vanta-range:hover::-webkit-slider-thumb,
+.vanta-range:active::-webkit-slider-thumb {
+  transform: scale(1.22);
+  box-shadow: 0 0 10px var(--glow-rim);
+}
+
+.vanta-range::-moz-range-track {
+  height: 2px;
+  border-radius: 9999px;
+  background: var(--border-strong);
+}
+
+.vanta-range::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border: none;
+  border-radius: 9999px;
+  background: var(--fg);
+  transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Vertical EQ sliders */
+.vanta-eq-range {
+  -webkit-appearance: none;
+  appearance: none;
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: 24px;
+  height: 116px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.vanta-eq-range::-webkit-slider-runnable-track {
+  width: 2px;
+  border-radius: 9999px;
+  background: var(--border-strong);
+}
+
+.vanta-eq-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 9999px;
+  background: var(--fg);
+  margin-left: -4px;
+}
+
+/* Subtle custom scrollbars */
+.vanta-scroll::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+
+.vanta-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.vanta-scroll::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 9999px;
+}
+
+/* 3D orbital perspective container */
+.orbital-stage {
+  perspective: 980px;
+  perspective-origin: 50% 50%;
+}
+
+.orbital-item {
+  will-change: transform, opacity, filter;
+  transform-style: preserve-3d;
+  backface-visibility: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .orbital-item {
+    transition: opacity 400ms ease !important;
+  }
+}
