@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { queueHighResCoverLoad } from './audio/coverCache';
 import { audioEngine } from './audio/engine';
+import { localTrackSource } from './audio/sources';
 import { AudioEngineDrawer } from './components/AudioEngineDrawer';
 import { SettingsModal } from './components/SettingsModal';
 import { TopBar } from './components/TopBar';
@@ -146,6 +147,23 @@ export function App() {
     },
     [playTrackAndOpen]
   );
+
+  // Listen for native OS Finder/Explorer drag-and-drop paths dispatched by VOID-ENGINE
+  useEffect(() => {
+    const onVoidFileDrop = (event: Event) => {
+      const custom = event as CustomEvent<{ paths?: string[] }>;
+      const paths = custom.detail?.paths;
+      if (!Array.isArray(paths) || paths.length === 0) return;
+      void localTrackSource.importFromPaths(paths).then((result) => {
+        if (result.tracks.length > 0) {
+          handleTracksImported(result.tracks);
+        }
+      });
+    };
+
+    window.addEventListener('void:file-drop', onVoidFileDrop);
+    return () => window.removeEventListener('void:file-drop', onVoidFileDrop);
+  }, [handleTracksImported]);
 
   const handleRemoveTrack = useCallback(
     (trackId: string) => {

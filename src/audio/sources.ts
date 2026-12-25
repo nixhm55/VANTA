@@ -1,5 +1,5 @@
 import type { Track } from '../types/music';
-import type { VoidAudioMetadata, VoidPickedFile } from '../types/voidAudio';
+import type { VoidAudioMetadata, VoidPickedFile, VoidPickFilesOptions } from '../types/voidAudio';
 import { probeBrowserFileMetadata } from './binaryMetadataParser';
 import {
   ACCEPTED_AUDIO_EXTENSIONS,
@@ -24,13 +24,42 @@ export interface TrackImportSummary {
 export interface TrackSourceProvider {
   readonly id: string;
   readonly label: string;
-  pickNativeTracks?(): Promise<TrackImportSummary>;
+  pickNativeTracks?(options?: VoidPickFilesOptions): Promise<TrackImportSummary>;
   importFromPaths(paths: string[]): Promise<TrackImportSummary>;
   importFromBrowserFiles(files: FileList | File[]): Promise<TrackImportSummary>;
 }
 
 function makeTrackId(seed: string): string {
   return `${seed}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+/**
+ * Normalizes a local OS path: strips surrounding quotes, strips file:// prefix,
+ * and safely percent-decodes %20 / Unicode sequences.
+ */
+export function normalizeLocalPath(raw: string): string {
+  let clean = raw.trim().replace(/^['"]|['"]$/g, '');
+  if (clean.toLowerCase().startsWith('file://')) {
+    clean = clean.slice(7);
+    // Windows file:///C:/... -> C:/...
+    if (/^\/[A-Za-z]:/.test(clean)) {
+      clean = clean.slice(1);
+    }
+    try {
+      clean = decodeURIComponent(clean);
+    } catch {
+      // Keep as-is if malformed percent encoding
+    }
+  }
+  return clean;
+}
+
+export function isAbsoluteOsPath(path: string): boolean {
+  if (!path || path.startsWith('blob:') || path.startsWith('http://') || path.startsWith('https://')) {
+    return false;
+  }
+  // POSIX absolute (/Users/...) or Windows absolute (C:\... or C:/... or \\server\...)
+  return path.startsWith('/') || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith('\\\\');
 }
 
 /**
@@ -70,18 +99,18 @@ async function buildTrackFromNativePath(
   rawPath: string,
   sizeHint?: number
 ): Promise<Track | null> {
-  const trimmedPath = rawPath.trim();
-  if (!trimmedPath) return null;
-  if (isJunkOrUnsupportedFile(trimmedPath, sizeHint)) return null;
+  const normalizedPath = normalizeLocalPath(rawPath);
+  if (!normalizedPath || !isAbsoluteOsPath(normalizedPath)) return null;
+  if (isJunkOrUnsupportedFile(normalizedPath, sizeHint)) return null;
 
-  const fileName = getBaseName(trimmedPath);
+  const fileName = getBaseName(normalizedPath);
   const ext = getExtension(fileName);
   let meta: VoidAudioMetadata | undefined;
 
   if (window.voidAudio?.probeMetadata) {
     try {
       meta = await window.voidAudio.probeMetadata({
-        source: trimmedPath,
+        source: normalizedPath,
         extractCover: true,
       });
     } catch {
@@ -89,7 +118,7 @@ async function buildTrackFromNativePath(
     }
   }
 
-  const classification = classifyAudioTrack(trimmedPath, meta);
+  const classification = classifyAudioTrack(normalizedPath, meta);
   const id = makeTrackId(fileName);
 
   const coverFullSource = resolveNativeCoverUrl(meta?.coverDataUrl ?? meta?.coverPath);
@@ -119,7 +148,7 @@ async function buildTrackFromNativePath(
     atmosObjects: meta?.atmosObjects,
     source: {
       kind: 'native-path',
-      path: trimmedPath,
+      path: normalizedPath,
     },
     coverPreviewUrl,
     coverFullSource,
@@ -183,9 +212,10 @@ async function buildTrackFromBrowserFile(file: File): Promise<Track | null> {
 
 export function hasNativeFilePicker(): boolean {
   return Boolean(
-    window.voidFilesystem &&
-      (typeof window.voidFilesystem.openAudioDialog === 'function' ||
-        typeof window.voidFilesystem.openFileDialog === 'function')
+    typeof window.voidAudio?.pickFiles === 'function' ||
+      (window.voidFilesystem &&
+        (typeof window.voidFilesystem.openAudioDialog === 'function' ||
+          typeof window.voidFilesystem.openFileDialog === 'function'))
   );
 }
 
@@ -193,19 +223,35 @@ export const localTrackSource: TrackSourceProvider = {
   id: 'local',
   label: 'Local Audio Files',
 
-  async pickNativeTracks(): Promise<TrackImportSummary> {
+  async pickNativeTracks(options?: VoidPickFilesOptions): Promise<TrackImportSummary> {
+    // 1. Prefer window.voidAudio.pickFiles (VOID-ENGINE max native picker)
+    if (typeof window.voidAudio?.pickFiles === 'function') {
+      const pickedPaths = await window.voidAudio.pickFiles({
+        multiple: options?.multiple ?? true,
+        directories: options?.directories ?? false,
+        extensions: options?.extensions ?? [...ACCEPTED_AUDIO_EXTENSIONS],
+      });
+
+      if (!Array.isArray(pickedPaths) || pickedPaths.length === 0) {
+        return { tracks: [], skippedCount: 0 };
+      }
+
+      return this.importFromPaths(pickedPaths);
+    }
+
+    // 2. Fallback to window.voidFilesystem if injected
     const fs = window.voidFilesystem;
     if (!fs) return { tracks: [], skippedCount: 0 };
 
     let picked: Array<string | VoidPickedFile> | null = null;
     if (typeof fs.openAudioDialog === 'function') {
       picked = await fs.openAudioDialog({
-        multiple: true,
-        extensions: [...ACCEPTED_AUDIO_EXTENSIONS],
+        multiple: options?.multiple ?? true,
+        extensions: options?.extensions ?? [...ACCEPTED_AUDIO_EXTENSIONS],
       });
     } else if (typeof fs.openFileDialog === 'function') {
       picked = await fs.openFileDialog({
-        multiple: true,
+        multiple: options?.multiple ?? true,
         filters: [{ name: 'Audiophile & Standard Audio', extensions: [...ACCEPTED_AUDIO_EXTENSIONS] }],
       });
     }
@@ -233,7 +279,7 @@ export const localTrackSource: TrackSourceProvider = {
     let skippedCount = 0;
 
     for (const rawPath of paths) {
-      const clean = rawPath.trim().replace(/^['"]|['"]$/g, '');
+      const clean = normalizeLocalPath(rawPath);
       if (!clean) continue;
       const track = await buildTrackFromNativePath(clean);
       if (track) tracks.push(track);

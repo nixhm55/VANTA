@@ -79,9 +79,16 @@ export interface VoidErrorEvent {
 
 export type VoidUnsubscribe = () => void;
 
+export interface VoidPickFilesOptions {
+  multiple?: boolean;
+  directories?: boolean;
+  extensions?: string[];
+}
+
 export interface VoidAudioBridge {
   readonly version?: string;
   readonly atmosSupported?: boolean;
+  pickFiles?(options?: VoidPickFilesOptions): Promise<string[]>;
   play(request: VoidPlayRequest): Promise<void> | void;
   pause(): Promise<void> | void;
   resume(): Promise<void> | void;

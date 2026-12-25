@@ -1,5 +1,6 @@
 import type { DspSettings, EngineSnapshot, ProgressSnapshot, Track } from '../types/music';
 import type { VoidAtmosMode, VoidEqBand, VoidUnsubscribe } from '../types/voidAudio';
+import { isAbsoluteOsPath, normalizeLocalPath } from './sources';
 
 export const DEFAULT_EQ_BANDS: VoidEqBand[] = [
   { frequency: 32, gainDb: 0, q: 1.0 },
@@ -71,12 +72,13 @@ function persistDsp(dsp: DspSettings): void {
 
 type Listener = () => void;
 
+const BROWSER_PLAYABLE_EXTS = new Set(['.mp3', '.mp4', '.wav', '.aac', '.ogg', '.m4a']);
+
 /**
  * Typed adapter wrapping window.voidAudio (Rust native audio engine + Cavern Atmos decoder)
- * with graceful HTML5 <audio> fallback for standard browser preview.
+ * with graceful HTML5 <audio> fallback.
  *
- * Uses two separate external-store channels (engine state vs. progress time) so
- * continuous playback ticks never trigger unnecessary React re-renders across the UI.
+ * Guarantees that bare filenames or blob: URLs are NEVER sent to window.voidAudio.play().
  */
 class AudioEngineController {
   private engineListeners = new Set<Listener>();
@@ -85,6 +87,7 @@ class AudioEngineController {
   private nativeUnsubs: VoidUnsubscribe[] = [];
   private htmlAudio: HTMLAudioElement | null = null;
   private activeTrack: Track | null = null;
+  private activeBackend: 'native' | 'html' = 'html';
   private lastVolumeBeforeMute = 0.85;
 
   private engineState: EngineSnapshot;
@@ -94,6 +97,7 @@ class AudioEngineController {
     const native = typeof window !== 'undefined' ? window.voidAudio : undefined;
     const savedDsp = loadSavedDsp();
 
+    this.activeBackend = native ? 'native' : 'html';
     this.engineState = {
       mode: native ? 'native' : 'browser',
       atmosSupported: Boolean(native?.atmosSupported),
@@ -110,7 +114,7 @@ class AudioEngineController {
     if (native) {
       this.bindNativeBridge();
     } else if (typeof window !== 'undefined') {
-      this.initHtmlFallback();
+      this.ensureHtmlAudio();
     }
   }
 
@@ -159,6 +163,7 @@ class AudioEngineController {
 
     addUnsub(
       bridge.onStateChange?.((evt) => {
+        if (this.activeBackend !== 'native') return;
         this.setEngineState({
           status: evt.status,
           liveCodec: evt.codec ?? this.engineState.liveCodec,
@@ -174,12 +179,14 @@ class AudioEngineController {
 
     addUnsub(
       bridge.onProgress?.((evt) => {
+        if (this.activeBackend !== 'native') return;
         this.setProgressState(evt.currentTime, evt.duration);
       })
     );
 
     addUnsub(
       bridge.onTrackEnd?.(() => {
+        if (this.activeBackend !== 'native') return;
         this.setEngineState({ status: 'stopped' });
         for (const cb of this.trackEndListeners) cb();
       })
@@ -187,6 +194,7 @@ class AudioEngineController {
 
     addUnsub(
       bridge.onError?.((evt) => {
+        if (this.activeBackend !== 'native') return;
         this.setEngineState({
           status: 'error',
           errorMessage: evt.message || 'Native audio engine error',
@@ -196,6 +204,7 @@ class AudioEngineController {
 
     addUnsub(
       bridge.onBufferUpdate?.((evt) => {
+        if (this.activeBackend !== 'native') return;
         const clamped = Math.max(0, Math.min(1, evt.bufferRatio));
         if (Math.abs(clamped - this.engineState.bufferRatio) >= 0.02) {
           this.setEngineState({ bufferRatio: clamped });
@@ -203,7 +212,6 @@ class AudioEngineController {
       })
     );
 
-    // Apply persisted DSP defaults to the native engine on startup
     void this.syncInitialNativeSettings();
   }
 
@@ -234,52 +242,65 @@ class AudioEngineController {
     }
   }
 
-  private initHtmlFallback(): void {
+  private ensureHtmlAudio(): HTMLAudioElement | null {
+    if (typeof window === 'undefined') return null;
+    if (this.htmlAudio) return this.htmlAudio;
+
     const audio = new Audio();
     audio.preload = 'metadata';
     audio.volume = this.engineState.volume;
 
     audio.addEventListener('play', () => {
+      if (this.activeBackend !== 'html') return;
       this.setEngineState({ status: 'playing', errorMessage: null });
     });
     audio.addEventListener('playing', () => {
+      if (this.activeBackend !== 'html') return;
       this.setEngineState({ status: 'playing', errorMessage: null });
     });
     audio.addEventListener('pause', () => {
+      if (this.activeBackend !== 'html') return;
       if (!audio.ended && this.engineState.status !== 'idle') {
         this.setEngineState({ status: 'paused' });
       }
     });
     audio.addEventListener('waiting', () => {
+      if (this.activeBackend !== 'html') return;
       if (!audio.paused) {
         this.setEngineState({ status: 'loading' });
       }
     });
     audio.addEventListener('loadedmetadata', () => {
+      if (this.activeBackend !== 'html') return;
       this.setProgressState(audio.currentTime, audio.duration);
     });
     audio.addEventListener('timeupdate', () => {
+      if (this.activeBackend !== 'html') return;
       this.setProgressState(audio.currentTime, audio.duration);
     });
     audio.addEventListener('progress', () => {
+      if (this.activeBackend !== 'html') return;
       if (audio.duration > 0 && audio.buffered.length > 0) {
         const end = audio.buffered.end(audio.buffered.length - 1);
         this.setEngineState({ bufferRatio: Math.max(0, Math.min(1, end / audio.duration)) });
       }
     });
     audio.addEventListener('ended', () => {
+      if (this.activeBackend !== 'html') return;
       this.setEngineState({ status: 'stopped' });
       for (const cb of this.trackEndListeners) cb();
     });
     audio.addEventListener('error', () => {
+      if (this.activeBackend !== 'html') return;
       this.setEngineState({
         status: 'error',
         errorMessage:
-          'Browser preview cannot decode this format natively. Open inside VOID-ENGINE for DSD, Dolby Atmos, and Hi-Res ALAC playback.',
+          'This audio format requires the VANTA desktop app for native decoding.',
       });
     });
 
     this.htmlAudio = audio;
+    return audio;
   }
 
   subscribeEngine = (listener: Listener): VoidUnsubscribe => {
@@ -318,15 +339,26 @@ class AudioEngineController {
     });
 
     const bridge = window.voidAudio;
-    if (bridge) {
+
+    // 1. Native VOID-ENGINE path playback (strictly absolute OS paths or remote URLs — NEVER blob: or bare filenames)
+    if (bridge && (track.source.kind === 'native-path' || track.source.kind === 'remote-r2')) {
       const sourceStr =
         track.source.kind === 'native-path'
-          ? track.source.path
-          : track.source.kind === 'browser-file'
-            ? track.source.objectUrl
-            : track.source.kind === 'remote-r2'
-              ? track.source.url
-              : track.source.fileId;
+          ? normalizeLocalPath(track.source.path)
+          : track.source.url;
+
+      if (track.source.kind === 'native-path' && !isAbsoluteOsPath(sourceStr)) {
+        this.setEngineState({
+          status: 'error',
+          errorMessage:
+            'Invalid local path. Use Upload / Select Audio Files, Add Folder, or drag files directly from Finder.',
+        });
+        return;
+      }
+
+      this.htmlAudio?.pause();
+      this.activeBackend = 'native';
+
       try {
         await bridge.play({ source: sourceStr });
         this.setEngineState({ status: 'playing', errorMessage: null });
@@ -339,14 +371,40 @@ class AudioEngineController {
       return;
     }
 
-    // Standard Browser HTML5 <audio> fallback
-    if (!this.htmlAudio) return;
+    // 2. Browser File object without an OS path while inside VOID-ENGINE:
+    // NEVER send blob: URLs or bare filenames to window.voidAudio.
+    // Route standard formats to HTML5 <audio> fallback; guide user for DSD/Atmos.
+    if (bridge && track.source.kind === 'browser-file') {
+      try {
+        await bridge.stop();
+      } catch {
+        // Ignore
+      }
+
+      if (
+        track.tier === 'dsd' ||
+        track.tier === 'atmos' ||
+        !BROWSER_PLAYABLE_EXTS.has(track.extension.toLowerCase())
+      ) {
+        this.activeBackend = 'native';
+        this.setEngineState({
+          status: 'error',
+          errorMessage:
+            'This file has no OS disk path. Use Upload / Select Audio Files, Add Folder, or drag files directly from Finder for native playback.',
+        });
+        return;
+      }
+    }
+
+    // 3. HTML5 <audio> playback (standard browser mode or browser-file standard fallback)
+    const audio = this.ensureHtmlAudio();
+    if (!audio) return;
 
     if (track.source.kind === 'native-path') {
       this.setEngineState({
         status: 'error',
         errorMessage:
-          'Local OS file paths require VOID-ENGINE native runtime. In browser preview, select files using the file picker.',
+          'Local OS file paths require the VANTA desktop app. Select files using the picker in browser mode.',
       });
       return;
     }
@@ -355,7 +413,7 @@ class AudioEngineController {
       this.setEngineState({
         status: 'error',
         errorMessage:
-          'DSD (.dsf / .dff) playback requires VOID-ENGINE native Rust audio engine (Native DoP / PCM Decimation).',
+          'DSD (.dsf / .dff) playback requires the VANTA desktop app (Native DoP / PCM Decimation).',
       });
       return;
     }
@@ -369,59 +427,64 @@ class AudioEngineController {
 
     if (!url) return;
 
-    this.htmlAudio.src = url;
+    this.activeBackend = 'html';
+    audio.volume = this.engineState.muted ? 0 : this.engineState.volume;
+    audio.src = url;
     try {
-      await this.htmlAudio.play();
+      await audio.play();
+      this.setEngineState({ status: 'playing', errorMessage: null });
     } catch (err) {
       this.setEngineState({
         status: 'error',
         errorMessage:
           err instanceof Error
             ? err.message
-            : 'Browser cannot decode this audio format. Use VOID-ENGINE for full audiophile support.',
+            : 'Browser cannot decode this format. Open in the VANTA desktop app for DSD and Dolby Atmos.',
       });
     }
   }
 
   async pause(): Promise<void> {
-    if (window.voidAudio) {
+    if (this.activeBackend === 'native' && window.voidAudio) {
       await window.voidAudio.pause();
       this.setEngineState({ status: 'paused' });
       return;
     }
     this.htmlAudio?.pause();
+    this.setEngineState({ status: 'paused' });
   }
 
   async resume(): Promise<void> {
-    if (window.voidAudio) {
+    if (this.activeBackend === 'native' && window.voidAudio) {
       await window.voidAudio.resume();
       this.setEngineState({ status: 'playing', errorMessage: null });
       return;
     }
-    if (this.htmlAudio) {
-      if (!this.htmlAudio.src && this.activeTrack) {
-        await this.playTrack(this.activeTrack);
-        return;
-      }
-      try {
-        await this.htmlAudio.play();
-        this.setEngineState({ status: 'playing', errorMessage: null });
-      } catch (err) {
-        this.setEngineState({
-          status: 'error',
-          errorMessage:
-            err instanceof Error
-              ? err.message
-              : 'Browser cannot decode this audio format. Use VOID-ENGINE for native playback.',
-        });
-      }
+    const audio = this.ensureHtmlAudio();
+    if (!audio) return;
+    if (!audio.src && this.activeTrack) {
+      await this.playTrack(this.activeTrack);
+      return;
+    }
+    try {
+      await audio.play();
+      this.setEngineState({ status: 'playing', errorMessage: null });
+    } catch (err) {
+      this.setEngineState({
+        status: 'error',
+        errorMessage:
+          err instanceof Error
+            ? err.message
+            : 'Browser cannot decode this format. Open in the VANTA desktop app.',
+      });
     }
   }
 
   async togglePlayPause(): Promise<void> {
     const isActuallyPlaying =
       this.engineState.status === 'playing' ||
-      Boolean(this.htmlAudio && !this.htmlAudio.paused && !this.htmlAudio.ended && this.htmlAudio.src);
+      (this.activeBackend === 'html' &&
+        Boolean(this.htmlAudio && !this.htmlAudio.paused && !this.htmlAudio.ended && this.htmlAudio.src));
 
     if (isActuallyPlaying) {
       await this.pause();
@@ -437,7 +500,7 @@ class AudioEngineController {
   }
 
   async stop(): Promise<void> {
-    if (window.voidAudio) {
+    if (this.activeBackend === 'native' && window.voidAudio) {
       await window.voidAudio.stop();
     } else if (this.htmlAudio) {
       this.htmlAudio.pause();
@@ -450,7 +513,7 @@ class AudioEngineController {
   async seek(seconds: number): Promise<void> {
     const clamped = Math.max(0, Math.min(seconds, this.progressState.duration || seconds));
     this.setProgressState(clamped, this.progressState.duration);
-    if (window.voidAudio) {
+    if (this.activeBackend === 'native' && window.voidAudio) {
       await window.voidAudio.seek(clamped);
       return;
     }
@@ -465,7 +528,6 @@ class AudioEngineController {
     this.setEngineState({ volume: clamped, muted: clamped === 0 });
     if (window.voidAudio) {
       await window.voidAudio.setVolume(clamped);
-      return;
     }
     if (this.htmlAudio) {
       this.htmlAudio.volume = clamped;

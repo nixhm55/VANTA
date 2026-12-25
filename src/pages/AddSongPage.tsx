@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { FolderOpen, HardDrive, Loader2, Upload } from 'lucide-react';
+import { FolderOpen, FolderPlus, HardDrive, Loader2, Upload } from 'lucide-react';
 import {
   FILE_INPUT_ACCEPT,
   SUPPORTED_FORMAT_DIRECTORY,
@@ -20,7 +20,8 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
   const [pathInput, setPathInput] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  const nativePickerAvailable = engineMode === 'native' && hasNativeFilePicker();
+  const isNative = engineMode === 'native';
+  const nativePickerAvailable = isNative && hasNativeFilePicker();
 
   const finishImport = (tracks: Track[], skippedCount: number) => {
     if (tracks.length === 0) {
@@ -42,14 +43,14 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
     onTracksImported(tracks);
   };
 
-  const handlePrimarySelect = async () => {
+  const handleSelectFiles = async () => {
     if (isImporting) return;
     setStatusMessage(null);
 
     if (nativePickerAvailable && localTrackSource.pickNativeTracks) {
       setIsImporting(true);
       try {
-        const result = await localTrackSource.pickNativeTracks();
+        const result = await localTrackSource.pickNativeTracks({ multiple: true });
         finishImport(result.tracks, result.skippedCount);
       } finally {
         setIsImporting(false);
@@ -58,6 +59,21 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
     }
 
     fileInputRef.current?.click();
+  };
+
+  const handleSelectFolder = async () => {
+    if (isImporting || !nativePickerAvailable || !localTrackSource.pickNativeTracks) return;
+    setStatusMessage(null);
+    setIsImporting(true);
+    try {
+      const result = await localTrackSource.pickNativeTracks({
+        multiple: true,
+        directories: true,
+      });
+      finishImport(result.tracks, result.skippedCount);
+    } finally {
+      setIsImporting(false);
+    }
   };
 
   const handleBrowserFiles = async (files: FileList | File[]) => {
@@ -98,9 +114,9 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
           Add Your Song
         </h1>
         <p className="text-sm text-[var(--fg-muted)] mt-2 leading-relaxed">
-          {engineMode === 'native'
-            ? 'Direct zero-copy OS path playback via VOID-ENGINE native audio bridge.'
-            : 'Select local audio files for browser preview, or open in VOID-ENGINE for native DSD and Dolby Atmos.'}
+          {isNative
+            ? 'Direct zero-copy OS path playback via native audio engine.'
+            : 'Select local audio files to play in browser. DSD and Dolby Atmos require the VANTA desktop app.'}
         </p>
       </div>
 
@@ -114,7 +130,9 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
         onDrop={(e) => {
           e.preventDefault();
           setIsDragging(false);
-          if (e.dataTransfer.files?.length) {
+          // Inside VOID-ENGINE, native 'void:file-drop' delivers real absolute OS paths.
+          // Only fall back to browser DataTransfer files when running outside VOID-ENGINE.
+          if (!isNative && e.dataTransfer.files?.length) {
             void handleBrowserFiles(e.dataTransfer.files);
           }
         }}
@@ -134,18 +152,32 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
           )}
         </div>
 
-        <button
-          type="button"
-          disabled={isImporting}
-          onClick={() => void handlePrimarySelect()}
-          className="inline-flex items-center gap-2.5 px-6 py-3 rounded-full bg-[var(--invert-bg)] text-[var(--invert-fg)] text-sm font-medium tracking-[-0.01em] transition-opacity hover:opacity-90 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
-        >
-          <span>{isImporting ? 'Probing Audio Metadata...' : 'Upload / Select Audio Files'}</span>
-        </button>
+        <div className="flex flex-wrap items-center justify-center gap-2.5">
+          <button
+            type="button"
+            disabled={isImporting}
+            onClick={() => void handleSelectFiles()}
+            className="inline-flex items-center gap-2.5 px-6 py-3 rounded-full bg-[var(--invert-bg)] text-[var(--invert-fg)] text-sm font-medium tracking-[-0.01em] transition-opacity hover:opacity-90 active:scale-[0.98] disabled:opacity-50 cursor-pointer"
+          >
+            <span>{isImporting ? 'Probing Audio Metadata...' : 'Upload / Select Audio Files'}</span>
+          </button>
+
+          {nativePickerAvailable && (
+            <button
+              type="button"
+              disabled={isImporting}
+              onClick={() => void handleSelectFolder()}
+              className="inline-flex items-center gap-2 px-5 py-3 rounded-full border border-[var(--border-strong)] bg-[var(--bg-pill)] hover:bg-[var(--bg-surface-hover)] text-sm font-normal text-[var(--fg)] transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              <FolderPlus className="w-4 h-4 text-[var(--fg-muted)]" />
+              <span>Add Folder</span>
+            </button>
+          )}
+        </div>
 
         <p className="text-xs text-[var(--fg-muted)] mt-4 max-w-md leading-relaxed">
           {nativePickerAvailable
-            ? 'Uses native OS file picker — passes real disk paths directly to window.voidAudio with zero browser RAM copying.'
+            ? 'Uses native OS file picker or Finder drag-and-drop — passes real disk paths directly to the audio engine with zero RAM copying.'
             : 'Drop audio files anywhere in this zone or browse from disk. OS junk (.DS_Store, .m3u, 0-byte files) is filtered automatically.'}
         </p>
 
@@ -164,7 +196,7 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
         />
       </section>
 
-      {/* Direct Local OS Path Input (Zero-RAM Native Path Testing) */}
+      {/* Direct Local OS Path Input */}
       <form onSubmit={(e) => void handlePathSubmit(e)} className="mt-4">
         <div className="flex flex-col sm:flex-row gap-2">
           <div className="relative flex-1">
