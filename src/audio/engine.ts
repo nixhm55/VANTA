@@ -84,6 +84,7 @@ class AudioEngineController {
   private trackEndListeners = new Set<() => void>();
   private nativeUnsubs: VoidUnsubscribe[] = [];
   private htmlAudio: HTMLAudioElement | null = null;
+  private activeTrack: Track | null = null;
   private lastVolumeBeforeMute = 0.85;
 
   private engineState: EngineSnapshot;
@@ -241,13 +242,18 @@ class AudioEngineController {
     audio.addEventListener('play', () => {
       this.setEngineState({ status: 'playing', errorMessage: null });
     });
+    audio.addEventListener('playing', () => {
+      this.setEngineState({ status: 'playing', errorMessage: null });
+    });
     audio.addEventListener('pause', () => {
       if (!audio.ended && this.engineState.status !== 'idle') {
         this.setEngineState({ status: 'paused' });
       }
     });
     audio.addEventListener('waiting', () => {
-      this.setEngineState({ status: 'loading' });
+      if (!audio.paused) {
+        this.setEngineState({ status: 'loading' });
+      }
     });
     audio.addEventListener('loadedmetadata', () => {
       this.setProgressState(audio.currentTime, audio.duration);
@@ -296,6 +302,7 @@ class AudioEngineController {
   getProgressSnapshot = (): ProgressSnapshot => this.progressState;
 
   async playTrack(track: Track): Promise<void> {
+    this.activeTrack = track;
     this.progressState = { currentTime: 0, duration: track.duration || 0 };
     this.emitProgress();
 
@@ -388,24 +395,45 @@ class AudioEngineController {
   async resume(): Promise<void> {
     if (window.voidAudio) {
       await window.voidAudio.resume();
-      this.setEngineState({ status: 'playing' });
+      this.setEngineState({ status: 'playing', errorMessage: null });
       return;
     }
     if (this.htmlAudio) {
+      if (!this.htmlAudio.src && this.activeTrack) {
+        await this.playTrack(this.activeTrack);
+        return;
+      }
       try {
         await this.htmlAudio.play();
-      } catch {
-        // Handled by audio error listener
+        this.setEngineState({ status: 'playing', errorMessage: null });
+      } catch (err) {
+        this.setEngineState({
+          status: 'error',
+          errorMessage:
+            err instanceof Error
+              ? err.message
+              : 'Browser cannot decode this audio format. Use VOID-ENGINE for native playback.',
+        });
       }
     }
   }
 
   async togglePlayPause(): Promise<void> {
-    if (this.engineState.status === 'playing') {
+    const isActuallyPlaying =
+      this.engineState.status === 'playing' ||
+      Boolean(this.htmlAudio && !this.htmlAudio.paused && !this.htmlAudio.ended && this.htmlAudio.src);
+
+    if (isActuallyPlaying) {
       await this.pause();
-    } else if (this.engineState.status === 'paused' || this.engineState.status === 'stopped') {
-      await this.resume();
+      return;
     }
+
+    if (this.engineState.status === 'error' && this.activeTrack) {
+      await this.playTrack(this.activeTrack);
+      return;
+    }
+
+    await this.resume();
   }
 
   async stop(): Promise<void> {

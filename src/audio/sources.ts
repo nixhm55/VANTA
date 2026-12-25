@@ -1,5 +1,6 @@
 import type { Track } from '../types/music';
 import type { VoidAudioMetadata, VoidPickedFile } from '../types/voidAudio';
+import { probeBrowserFileMetadata } from './binaryMetadataParser';
 import {
   ACCEPTED_AUDIO_EXTENSIONS,
   classifyAudioTrack,
@@ -32,19 +33,16 @@ function makeTrackId(seed: string): string {
   return `${seed}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-function parseFilenameFallback(fileName: string): { title: string; artist: string } {
-  const clean = stripExtension(fileName).replace(/_/g, ' ').trim();
-  const dashIdx = clean.indexOf(' - ');
-  if (dashIdx > 0 && dashIdx < clean.length - 3) {
-    return {
-      artist: clean.slice(0, dashIdx).trim(),
-      title: clean.slice(dashIdx + 3).trim(),
-    };
-  }
-  return {
-    title: clean || 'Untitled Track',
-    artist: 'Unknown Artist',
-  };
+/**
+ * Fallback display title only when embedded title tag is missing.
+ * Strips leading track numbers (e.g. "01 - " or "01. ") without inventing an artist.
+ */
+function fallbackTitleFromFileName(fileName: string): string {
+  const clean = stripExtension(fileName)
+    .replace(/^\d{1,3}\s*[-._)]\s*/, '')
+    .replace(/_/g, ' ')
+    .trim();
+  return clean || stripExtension(fileName) || 'Untitled';
 }
 
 async function probeBrowserAudioDuration(objectUrl: string): Promise<number> {
@@ -92,7 +90,6 @@ async function buildTrackFromNativePath(
   }
 
   const classification = classifyAudioTrack(trimmedPath, meta);
-  const fallback = parseFilenameFallback(fileName);
   const id = makeTrackId(fileName);
 
   const coverFullSource = resolveNativeCoverUrl(meta?.coverDataUrl ?? meta?.coverPath);
@@ -104,9 +101,9 @@ async function buildTrackFromNativePath(
 
   return {
     id,
-    title: meta?.title?.trim() || fallback.title,
-    artist: meta?.artist?.trim() || fallback.artist,
-    album: meta?.album?.trim() || 'Local Library',
+    title: meta?.title?.trim() || fallbackTitleFromFileName(fileName),
+    artist: meta?.artist?.trim() || '',
+    album: meta?.album?.trim() || '',
     fileName,
     extension: `.${ext}`,
     fileSize: meta?.fileSize ?? sizeHint,
@@ -138,16 +135,27 @@ async function buildTrackFromBrowserFile(file: File): Promise<Track | null> {
 
   const ext = getExtension(file.name);
   const objectUrl = URL.createObjectURL(file);
-  const classification = classifyAudioTrack(file.name);
-  const fallback = parseFilenameFallback(file.name);
-  const duration =
-    classification.tier === 'dsd' ? 0 : await probeBrowserAudioDuration(objectUrl);
+  const id = makeTrackId(file.name);
+
+  // Inspect real binary container headers & embedded tags (DSF/DFF/M4A/FLAC/WAV/MP3)
+  const meta = await probeBrowserFileMetadata(file);
+  const classification = classifyAudioTrack(file.name, meta);
+
+  let duration = meta.duration ?? 0;
+  if (duration <= 0 && classification.tier !== 'dsd') {
+    duration = await probeBrowserAudioDuration(objectUrl);
+  }
+
+  const coverFullSource = meta.coverDataUrl;
+  const coverPreviewUrl = coverFullSource
+    ? await getOrCreatePreviewCover(id, undefined, coverFullSource)
+    : undefined;
 
   return {
-    id: makeTrackId(file.name),
-    title: fallback.title,
-    artist: fallback.artist,
-    album: 'Local Library',
+    id,
+    title: meta.title?.trim() || fallbackTitleFromFileName(file.name),
+    artist: meta.artist?.trim() || '',
+    album: meta.album?.trim() || '',
     fileName: file.name,
     extension: `.${ext}`,
     fileSize: file.size,
@@ -155,13 +163,20 @@ async function buildTrackFromBrowserFile(file: File): Promise<Track | null> {
     tier: classification.tier,
     badge: classification.badge,
     codec: classification.codec,
+    sampleRate: meta.sampleRate,
+    bitDepth: meta.bitDepth,
+    channels: meta.channels,
     dsdRate: classification.dsdRate,
     isAtmos: classification.isAtmos,
+    atmosObjects: meta.atmosObjects,
     source: {
       kind: 'browser-file',
       file,
       objectUrl,
     },
+    coverPreviewUrl,
+    coverFullSource,
+    lyricsRaw: meta.lyrics,
     addedAt: Date.now(),
   };
 }

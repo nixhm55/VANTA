@@ -116,25 +116,27 @@ export function classifyAudioTrack(
   meta?: VoidAudioMetadata
 ): ClassificationResult {
   const ext = getExtension(fileNameOrPath);
-  const lowerName = fileNameOrPath.toLowerCase();
   const codecUpper = (meta?.codec ?? '').toUpperCase();
 
-  // 1. DSD (.dsf, .dff or native DSD metadata)
+  // 1. DSD (.dsf, .dff or native DSD metadata — strictly from binary samplingFreq / dsdRate)
   if (ext === 'dsf' || ext === 'dff' || meta?.isDsd || codecUpper.includes('DSD')) {
     let dsdRate = meta?.dsdRate;
-    if (!dsdRate) {
-      if (meta?.sampleRate && meta.sampleRate >= 10_000_000) dsdRate = 256;
-      else if (meta?.sampleRate && meta.sampleRate >= 5_000_000) dsdRate = 128;
-      else if (lowerName.includes('dsd256') || lowerName.includes('11.2') || lowerName.includes('11.3')) {
-        dsdRate = 256;
-      } else if (lowerName.includes('dsd128') || lowerName.includes('5.6')) {
-        dsdRate = 128;
-      } else {
-        dsdRate = 64;
-      }
+    if (!dsdRate && meta?.sampleRate) {
+      if (meta.sampleRate >= 20_000_000) dsdRate = 512;
+      else if (meta.sampleRate >= 10_000_000) dsdRate = 256;
+      else if (meta.sampleRate >= 5_000_000) dsdRate = 128;
+      else if (meta.sampleRate >= 2_000_000) dsdRate = 64;
     }
     const badge: FormatBadgeLabel =
-      dsdRate === 256 ? 'DSD256' : dsdRate === 128 ? 'DSD128' : dsdRate === 64 ? 'DSD64' : 'DSD';
+      dsdRate === 512
+        ? 'DSD512'
+        : dsdRate === 256
+          ? 'DSD256'
+          : dsdRate === 128
+            ? 'DSD128'
+            : dsdRate === 64
+              ? 'DSD64'
+              : 'DSD';
     return {
       tier: 'dsd',
       badge,
@@ -144,15 +146,16 @@ export function classifyAudioTrack(
     };
   }
 
-  // 2. Dolby Atmos (.ec3, E-AC-3 JOC, or native Atmos metadata)
+  // 2. Dolby Atmos (.ec3, E-AC-3 JOC, TrueHD Atmos — strictly from binary stsd/dec3 or native metadata)
   if (
     ext === 'ec3' ||
     meta?.isAtmos ||
     codecUpper.includes('EC-3') ||
     codecUpper.includes('EAC3') ||
+    codecUpper.includes('AC-3') ||
     codecUpper.includes('JOC') ||
     codecUpper.includes('ATMOS') ||
-    (ext === 'm4a' && (lowerName.includes('atmos') || lowerName.includes('joc') || lowerName.includes('ec3')))
+    codecUpper.includes('TRUEHD')
   ) {
     return {
       tier: 'atmos',
@@ -162,29 +165,18 @@ export function classifyAudioTrack(
     };
   }
 
-  // 3. Lossless / Hi-Res Lossless
+  // 3. Lossless / Hi-Res Lossless (strictly from real container codec, bitDepth & sampleRate)
   const isLosslessExt = ext === 'flac' || ext === 'wav' || ext === 'aiff' || ext === 'aif';
-  const isAlac = codecUpper.includes('ALAC') || (ext === 'm4a' && !codecUpper.includes('AAC'));
+  const isAlac = codecUpper.includes('ALAC');
+  const isEmbeddedFlac = codecUpper.includes('FLAC');
 
-  if (isLosslessExt || isAlac) {
+  if (isLosslessExt || isAlac || isEmbeddedFlac) {
     const sampleRate = meta?.sampleRate ?? 0;
     const bitDepth = meta?.bitDepth ?? 0;
-    const isHiRes =
-      sampleRate > 48_000 ||
-      bitDepth > 16 ||
-      ext === 'wav' ||
-      ext === 'aiff' ||
-      ext === 'aif' ||
-      lowerName.includes('24bit') ||
-      lowerName.includes('24-bit') ||
-      lowerName.includes('96khz') ||
-      lowerName.includes('192khz') ||
-      lowerName.includes('176.4') ||
-      lowerName.includes('hires') ||
-      lowerName.includes('hi-res');
+    const isHiRes = sampleRate > 48_000 || bitDepth > 16;
 
     const defaultCodec =
-      ext === 'm4a' ? 'ALAC' : ext === 'aif' ? 'AIFF' : ext.toUpperCase();
+      isAlac ? 'ALAC' : isEmbeddedFlac ? 'FLAC' : ext === 'aif' ? 'AIFF' : ext.toUpperCase();
 
     return {
       tier: isHiRes ? 'hires' : 'lossless',
@@ -194,7 +186,7 @@ export function classifyAudioTrack(
     };
   }
 
-  // 4. Standard everyday audio (.mp3, .mp4, .aac, .ogg)
+  // 4. Standard everyday audio (.mp3, .mp4, .m4a AAC, .aac, .ogg)
   return {
     tier: 'standard',
     badge: 'Standard',

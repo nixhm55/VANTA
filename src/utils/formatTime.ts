@@ -41,13 +41,15 @@ export function buildTechSpecReadout(track: Track, engine: EngineSnapshot): stri
 
   if (track.tier === 'dsd') {
     const rateLabel =
-      track.dsdRate === 256
-        ? '11.3 MHz'
-        : track.dsdRate === 128
-          ? '5.6 MHz'
-          : sampleRate
-            ? formatSampleRate(sampleRate)
-            : '2.8 MHz';
+      track.dsdRate === 512
+        ? '22.6 MHz'
+        : track.dsdRate === 256
+          ? '11.3 MHz'
+          : track.dsdRate === 128
+            ? '5.6 MHz'
+            : sampleRate
+              ? formatSampleRate(sampleRate)
+              : '2.8 MHz';
     const transport = engine.dopActive || engine.dsp.bitPerfect ? 'Native DoP' : 'PCM Decimation';
     return `1-bit · ${rateLabel} · ${track.badge} · ${transport}`;
   }

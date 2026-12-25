@@ -7,6 +7,7 @@ export type AppView = 'home' | 'add' | 'library' | 'player';
 export type FormatTier = 'dsd' | 'atmos' | 'hires' | 'lossless' | 'standard';
 
 export type FormatBadgeLabel =
+  | 'DSD512'
   | 'DSD256'
   | 'DSD128'
   | 'DSD64'

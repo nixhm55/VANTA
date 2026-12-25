@@ -36,30 +36,18 @@ export function TopBar({
         )}
       </div>
 
-      {/* Minimal top-right bar: Engine Status Pill, Now Playing (when active), Library (when tracks exist), Settings */}
+      {/* Minimal top-right bar: Native Engine pill (only in VOID-ENGINE), Now Playing, Library, Settings */}
       <div className="flex items-center gap-2 pointer-events-auto">
-        <div
-          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-pill)] backdrop-blur-md text-[11px] tracking-[0.02em] text-[var(--fg-muted)] select-none"
-          title={
-            engineMode === 'native'
-              ? 'window.voidAudio native Rust + Cavern engine detected'
-              : 'Running outside VOID-ENGINE with HTML5 audio preview fallback'
-          }
-        >
-          <span
-            className={`w-1.5 h-1.5 rounded-full ${
-              engineMode === 'native'
-                ? 'bg-[var(--fg)] shadow-[0_0_8px_var(--glow-rim)]'
-                : 'bg-[var(--fg-subtle)]'
-            }`}
-          />
-          <span className="hidden sm:inline">
-            {engineMode === 'native' ? 'Native Engine Active' : 'Browser Preview Mode'}
-          </span>
-          <span className="sm:hidden">
-            {engineMode === 'native' ? 'Native' : 'Preview'}
-          </span>
-        </div>
+        {engineMode === 'native' && (
+          <div
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-pill)] backdrop-blur-md text-[11px] tracking-[0.02em] text-[var(--fg-muted)] select-none"
+            title="window.voidAudio native Rust + Cavern engine detected"
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-[var(--fg)] shadow-[0_0_8px_var(--glow-rim)]" />
+            <span className="hidden sm:inline">Native Engine Active</span>
+            <span className="sm:hidden">Native</span>
+          </div>
+        )}
 
         {hasActiveTrack && view !== 'player' && (
           <button

@@ -147,10 +147,11 @@ export function PlayerPage({
             <h1 className="text-xl sm:text-2xl font-medium tracking-[-0.025em] text-[var(--fg)] truncate">
               {track.title}
             </h1>
-            <p className="text-sm text-[var(--fg-muted)] truncate mt-1">
-              {track.artist}
-              {track.album ? ` · ${track.album}` : ''}
-            </p>
+            {track.artist && (
+              <p className="text-sm text-[var(--fg-muted)] truncate mt-1">
+                {track.artist}
+              </p>
+            )}
 
             <div className="mt-4 flex flex-col items-center gap-2">
               <FormatBadge tier={track.tier} label={track.badge} />
@@ -189,13 +190,13 @@ export function PlayerPage({
             <button
               type="button"
               onClick={() => void audioEngine.togglePlayPause()}
-              className="w-14 h-14 rounded-full bg-[var(--invert-bg)] text-[var(--invert-fg)] flex items-center justify-center transition-transform hover:scale-[1.04] active:scale-[0.97] cursor-pointer"
+              className="w-12 h-12 flex items-center justify-center text-[var(--fg)] transition-transform hover:scale-110 active:scale-95 cursor-pointer"
               aria-label={isPlaying ? 'Pause' : 'Play'}
             >
               {isPlaying ? (
-                <Pause className="w-5 h-5 fill-current" />
+                <Pause className="w-8 h-8 fill-current stroke-none" />
               ) : (
-                <Play className="w-5 h-5 fill-current translate-x-[1px]" />
+                <Play className="w-8 h-8 fill-current stroke-none translate-x-[1px]" />
               )}
             </button>
 

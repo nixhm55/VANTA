@@ -105,12 +105,16 @@ export function LibraryPage({
                       {track.title}
                     </span>
                   </div>
-                  <div className="text-xs text-[var(--fg-muted)] truncate mt-0.5">
-                    {track.artist}
-                    {specBits ? (
-                      <span className="text-[var(--fg-subtle)]"> · {specBits}</span>
-                    ) : null}
-                  </div>
+                  {(track.artist || specBits) && (
+                    <div className="text-xs text-[var(--fg-muted)] truncate mt-0.5">
+                      {track.artist}
+                      {track.artist && specBits ? (
+                        <span className="text-[var(--fg-subtle)]"> · {specBits}</span>
+                      ) : specBits ? (
+                        <span className="text-[var(--fg-subtle)]">{specBits}</span>
+                      ) : null}
+                    </div>
+                  )}
                 </div>
 
                 <div className="hidden sm:flex items-center">
