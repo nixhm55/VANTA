@@ -33,43 +33,42 @@ export function DsdLogoSvg({ className = 'h-11 w-auto' }: MarkProps) {
 }
 
 /**
- * Exact solid opposing Double-D Dolby spatial emblem (fill="currentColor").
+ * Official-proportion solid opposing Double-D Dolby emblem (28x20 = 1.4:1).
+ * Flat outer vertical edges, true semicircular inner arcs, crisp center vertical gap.
  */
-export function DolbyDoubleDSvg({ className = 'h-8 w-auto' }: MarkProps) {
+export function DolbyDoubleDSvg({ className = 'h-7 w-auto' }: MarkProps) {
   return (
     <svg
-      viewBox="0 0 34 24"
+      viewBox="0 0 28 20"
       className={className}
       fill="currentColor"
       aria-hidden="true"
     >
-      {/* Left solid D: flat left edge, rounded right semicircle */}
-      <path d="M1 1H8.4C13.9 1 16.1 5.7 16.1 12C16.1 18.3 13.9 23 8.4 23H1V1Z" />
-      {/* Right solid mirrored D: rounded left semicircle, flat right edge */}
-      <path d="M33 1H25.6C20.1 1 17.9 5.7 17.9 12C17.9 18.3 20.1 23 25.6 23H33V1Z" />
+      <path d="M0 0H3A10 10 0 0 1 3 20H0V0Z" />
+      <path d="M28 0H25A10 10 0 0 0 25 20H28V0Z" />
     </svg>
   );
 }
 
 /**
- * Exact intertwined sinusoidal twin-wave acoustic mark (stroke="currentColor").
- * 3-crest / 3-trough phase-shifted sinusoidal ribbon with zero leading separator dot.
+ * Official-proportion intertwined sinusoidal Lossless wave emblem (32x20 = 1.6:1).
+ * Point-symmetric 3-crest / 3-trough acoustic ribbon with clean airy spacing and zero leading dot.
  */
 export function TwinWaveIcon({ className = 'h-7 w-auto' }: MarkProps) {
   return (
     <svg
-      viewBox="0 0 36 26"
+      viewBox="0 0 32 20"
       className={className}
       fill="none"
       stroke="currentColor"
-      strokeWidth="2.35"
+      strokeWidth="1.85"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
     >
-      <path d="M2.2 13.4C3.8 5.4 6.6 3 8.7 3C11.4 3 13.1 9.6 15.1 16.2C16.8 21.6 18.6 23 20.3 23C22.2 23 24.1 20.2 25.6 13.4" />
-      <path d="M7.6 13.4C9.2 5.4 12 3 14.1 3C16.8 3 18.5 9.6 20.5 16.2C22.2 21.6 24 23 25.7 23C27.6 23 29.5 20.2 31 13.4" />
-      <path d="M13 13.4C14.6 5.4 17.4 3 19.5 3C22.2 3 23.9 9.6 25.9 16.2C27.6 21.6 29.4 23 31.1 23C32.4 23 33.4 21.4 34.2 17.8" />
+      <path d="M1.2 10.8C2.4 4.6 4.1 2.2 5.7 2.2C7.8 2.2 9.2 6.8 10.6 10.6C12 14.4 13.3 17.8 14.9 17.8C16 17.8 16.9 16.6 17.7 14.4" />
+      <path d="M7.1 10.8C8.3 4.6 10 2.2 11.6 2.2C13.7 2.2 15.1 6.8 16.5 10.6C17.9 14.4 19.2 17.8 20.8 17.8C22.4 17.8 23.9 15.2 25.1 9.2" />
+      <path d="M14.3 5.6C15.1 3.4 16 2.2 17.1 2.2C18.7 2.2 20 5.6 21.4 9.4C22.8 13.2 24.2 17.8 26.3 17.8C27.9 17.8 29.6 15.4 30.8 9.2" />
     </svg>
   );
 }
@@ -88,19 +87,20 @@ export function DsdHeroMark({ className = '' }: MarkProps) {
 export function DolbyAtmosHeroMark({ className = '' }: MarkProps) {
   return (
     <div className={`inline-flex items-center gap-3.5 sm:gap-4 select-none text-[var(--fg)] ${className}`}>
-      <DolbyDoubleDSvg className="h-8 sm:h-9 md:h-[38px] w-auto shrink-0" />
-      <span className="text-[32px] sm:text-[38px] md:text-[42px] font-normal tracking-[-0.025em] leading-none whitespace-nowrap">
-        Dolby Atmos
-      </span>
+      <DolbyDoubleDSvg className="h-7 sm:h-8 md:h-[34px] w-auto shrink-0" />
+      <div className="inline-flex items-baseline gap-2.5 text-[32px] sm:text-[38px] md:text-[42px] leading-none whitespace-nowrap">
+        <span className="font-semibold tracking-[-0.03em]">Dolby</span>
+        <span className="font-light tracking-[-0.015em] opacity-90">Atmos</span>
+      </div>
     </div>
   );
 }
 
 export function LosslessHeroMark({ className = '' }: MarkProps) {
   return (
-    <div className={`inline-flex items-center gap-2.5 sm:gap-3 select-none text-[var(--fg)] ${className}`}>
-      <TwinWaveIcon className="h-8 sm:h-9 md:h-[38px] w-auto shrink-0" />
-      <span className="text-[32px] sm:text-[38px] md:text-[42px] font-semibold tracking-[-0.025em] leading-none whitespace-nowrap">
+    <div className={`inline-flex items-center gap-3 sm:gap-3.5 select-none text-[var(--fg)] ${className}`}>
+      <TwinWaveIcon className="h-7 sm:h-8 md:h-[34px] w-auto shrink-0" />
+      <span className="text-[32px] sm:text-[38px] md:text-[42px] font-medium tracking-[-0.025em] leading-none whitespace-nowrap">
         Lossless
       </span>
     </div>
@@ -109,9 +109,9 @@ export function LosslessHeroMark({ className = '' }: MarkProps) {
 
 export function HiResLosslessHeroMark({ className = '' }: MarkProps) {
   return (
-    <div className={`inline-flex items-center gap-2.5 sm:gap-3 select-none text-[var(--fg)] ${className}`}>
-      <TwinWaveIcon className="h-8 sm:h-9 md:h-[38px] w-auto shrink-0" />
-      <span className="text-[30px] sm:text-[36px] md:text-[40px] font-semibold tracking-[-0.025em] leading-none whitespace-nowrap">
+    <div className={`inline-flex items-center gap-3 sm:gap-3.5 select-none text-[var(--fg)] ${className}`}>
+      <TwinWaveIcon className="h-7 sm:h-8 md:h-[34px] w-auto shrink-0" />
+      <span className="text-[30px] sm:text-[36px] md:text-[40px] font-medium tracking-[-0.025em] leading-none whitespace-nowrap">
         Hi-Res Lossless
       </span>
     </div>

@@ -5,6 +5,7 @@ import {
   SUPPORTED_FORMAT_DIRECTORY,
 } from '../audio/formatClassifier';
 import { hasNativeFilePicker, localTrackSource } from '../audio/sources';
+import { DolbyDoubleDSvg, DsdLogoSvg, TwinWaveIcon } from '../components/FormatMarks';
 import type { Track } from '../types/music';
 
 interface AddSongPageProps {
@@ -207,11 +208,16 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
           {SUPPORTED_FORMAT_DIRECTORY.map((entry) => (
             <div
               key={entry.tier}
-              className="px-5 py-4 flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1.5 sm:gap-6"
+              className="px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-6"
             >
-              <div className="flex items-baseline gap-3 shrink-0">
-                <span className="text-sm font-medium text-[var(--fg)] tracking-[-0.01em]">
-                  {entry.name}
+              <div className="flex items-center gap-3 shrink-0">
+                <span className="inline-flex items-center gap-2 text-sm font-medium text-[var(--fg)] tracking-[-0.01em]">
+                  {entry.tier === 'dsd' && <DsdLogoSvg className="h-3 w-auto" />}
+                  {entry.tier === 'atmos' && <DolbyDoubleDSvg className="h-3 w-auto" />}
+                  {(entry.tier === 'hires' || entry.tier === 'lossless') && (
+                    <TwinWaveIcon className="h-3 w-auto" />
+                  )}
+                  <span>{entry.name}</span>
                 </span>
                 <span className="text-xs font-mono text-[var(--fg-muted)]">
                   {entry.extensions}

@@ -68,8 +68,6 @@ export function OrbitalHorizonHero() {
     return () => window.cancelAnimationFrame(rafId);
   }, []);
 
-  const activeIndex = Math.round(phase) % COUNT;
-
   return (
     <div
       className="relative w-full max-w-2xl h-[260px] sm:h-[290px] flex items-center justify-center overflow-hidden select-none"
@@ -80,15 +78,6 @@ export function OrbitalHorizonHero() {
         className="pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[340px] sm:w-[440px] h-[140px] rounded-full blur-[68px]"
         style={{
           background: 'radial-gradient(ellipse at center, var(--glow-soft) 0%, transparent 72%)',
-        }}
-      />
-
-      {/* Razor-thin horizon arc line beneath the focal plane */}
-      <div
-        className="pointer-events-none absolute bottom-[38px] left-1/2 -translate-x-1/2 w-[260px] sm:w-[360px] h-px"
-        style={{
-          background:
-            'linear-gradient(90deg, transparent 0%, var(--border-strong) 50%, transparent 100%)',
         }}
       />
 
@@ -152,20 +141,6 @@ export function OrbitalHorizonHero() {
           background: 'linear-gradient(to top, var(--horizon-fade) 12%, transparent 100%)',
         }}
       />
-
-      {/* Minimal 4-dot orbital cycle indicator */}
-      <div className="absolute bottom-2 left-1/2 -translate-x-1/2 z-40 flex items-center gap-2">
-        {ITEMS.map((item, i) => (
-          <span
-            key={item.key}
-            className="h-1 rounded-full transition-all duration-500"
-            style={{
-              width: i === activeIndex ? '18px' : '4px',
-              backgroundColor: i === activeIndex ? 'var(--fg)' : 'var(--border-strong)',
-            }}
-          />
-        ))}
-      </div>
     </div>
   );
 }
