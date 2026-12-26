@@ -1,4 +1,10 @@
-import type { VoidAtmosMode, VoidEqBand, VoidOutputDevice, VoidPlaybackStatus } from './voidAudio';
+import type {
+  VoidAtmosEngine,
+  VoidAtmosMode,
+  VoidEqBand,
+  VoidOutputDevice,
+  VoidPlaybackStatus,
+} from './voidAudio';
 
 export type ThemeMode = 'black' | 'white';
 
@@ -93,6 +99,9 @@ export interface DspSettings {
 export interface EngineSnapshot {
   mode: 'native' | 'browser';
   atmosSupported: boolean;
+  nativeAtmosSupported: boolean;
+  atmosEngine: VoidAtmosEngine;
+  activeAtmosEngine: VoidAtmosEngine | null;
   status: VoidPlaybackStatus;
   activeTrackId: string | null;
   volume: number;

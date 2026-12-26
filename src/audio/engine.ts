@@ -1,5 +1,6 @@
 import type { DspSettings, EngineSnapshot, ProgressSnapshot, Track } from '../types/music';
 import type {
+  VoidAtmosEngine,
   VoidAtmosMode,
   VoidEqBand,
   VoidPlaybackStatus,
@@ -23,6 +24,31 @@ export const DEFAULT_EQ_BANDS: VoidEqBand[] = [
 ];
 
 const DSP_STORAGE_KEY = 'vanta.dsp.v1';
+const ATMOS_ENGINE_STORAGE_KEY = 'vanta.atmosEngine';
+
+function normalizeAtmosEngine(raw: unknown): VoidAtmosEngine | null {
+  if (typeof raw !== 'string') return null;
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'native') return 'native';
+  if (lower === 'vanta') return 'vanta';
+  return null;
+}
+
+function loadSavedAtmosEngine(): VoidAtmosEngine {
+  try {
+    return normalizeAtmosEngine(localStorage.getItem(ATMOS_ENGINE_STORAGE_KEY)) ?? 'vanta';
+  } catch {
+    return 'vanta';
+  }
+}
+
+function persistAtmosEngine(engine: VoidAtmosEngine): void {
+  try {
+    localStorage.setItem(ATMOS_ENGINE_STORAGE_KEY, engine);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function loadSavedDsp(): DspSettings {
   const fallback: DspSettings = {
@@ -161,11 +187,15 @@ class AudioEngineController {
   constructor() {
     const native = typeof window !== 'undefined' ? window.voidAudio : undefined;
     const savedDsp = loadSavedDsp();
+    const savedAtmosEngine = loadSavedAtmosEngine();
 
     this.activeBackend = native ? 'native' : 'html';
     this.engineState = {
       mode: native ? 'native' : 'browser',
       atmosSupported: Boolean(native?.atmosSupported),
+      nativeAtmosSupported: false,
+      atmosEngine: savedAtmosEngine,
+      activeAtmosEngine: null,
       status: 'idle',
       activeTrackId: null,
       volume: 0.85,
@@ -226,6 +256,61 @@ class AudioEngineController {
     this.emitProgress();
   }
 
+  private extractAtmosEnginePatch(
+    evt: VoidStateChangeEvent | null | undefined
+  ): Partial<EngineSnapshot> {
+    if (!evt || typeof evt !== 'object') return {};
+    const patch: Partial<EngineSnapshot> = {};
+
+    if (typeof evt.atmosSupported === 'boolean') {
+      patch.atmosSupported = evt.atmosSupported;
+    }
+    if (typeof evt.nativeAtmosSupported === 'boolean') {
+      patch.nativeAtmosSupported = evt.nativeAtmosSupported;
+    }
+    const atmosEngine = normalizeAtmosEngine(evt.atmosEngine);
+    if (atmosEngine) {
+      patch.atmosEngine = atmosEngine;
+    }
+    if (evt.activeAtmosEngine === null) {
+      patch.activeAtmosEngine = null;
+    } else {
+      const active = normalizeAtmosEngine(evt.activeAtmosEngine);
+      if (active) {
+        patch.activeAtmosEngine = active;
+      }
+    }
+
+    return patch;
+  }
+
+  private async refreshNativeState(): Promise<void> {
+    const bridge = typeof window !== 'undefined' ? window.voidAudio : undefined;
+    if (!bridge?.getState) return;
+    try {
+      const snap = await bridge.getState();
+      if (!snap || typeof snap !== 'object') return;
+      const patch = this.extractAtmosEnginePatch(snap);
+      const codec = snap.codec ?? snap.codecBadge;
+      if (codec) patch.liveCodec = codec;
+      if (typeof snap.sampleRate === 'number' && snap.sampleRate > 0) {
+        patch.liveSampleRate = snap.sampleRate;
+      }
+      if (typeof snap.bitDepth === 'number' && snap.bitDepth > 0) {
+        patch.liveBitDepth = snap.bitDepth;
+      }
+      const atmosObjects = snap.atmosObjects ?? snap.atmosObjectCount;
+      if (typeof atmosObjects === 'number') {
+        patch.liveAtmosObjects = atmosObjects;
+      }
+      if (Object.keys(patch).length > 0) {
+        this.setEngineState(patch);
+      }
+    } catch {
+      // Ignore transient state refresh errors
+    }
+  }
+
   private startNativeProgressPoll(): void {
     if (this.nativePollTimer !== null) return;
     const bridge = typeof window !== 'undefined' ? window.voidAudio : undefined;
@@ -254,15 +339,22 @@ class AudioEngineController {
             } else if (duration !== undefined && duration > 0) {
               this.setProgressState(this.progressState.currentTime, duration);
             }
+            const patch = this.extractAtmosEnginePatch(snap);
             if (bufferRatio !== undefined) {
               const clamped = Math.max(0, Math.min(1, bufferRatio));
               if (Math.abs(clamped - this.engineState.bufferRatio) >= 0.02) {
-                this.setEngineState({ bufferRatio: clamped });
+                patch.bufferRatio = clamped;
               }
             }
             const nextStatus = normalizePlaybackStatus(snap?.status ?? snap?.state);
             if (nextStatus && nextStatus !== this.engineState.status && nextStatus !== 'idle') {
-              this.setEngineState({ status: nextStatus });
+              patch.status = nextStatus;
+            }
+            const hasChanges = Object.entries(patch).some(
+              ([k, v]) => this.engineState[k as keyof EngineSnapshot] !== v
+            );
+            if (hasChanges) {
+              this.setEngineState(patch);
             }
           } else if (bridge.getPosition) {
             const pos = await bridge.getPosition();
@@ -303,7 +395,8 @@ class AudioEngineController {
           typeof evt === 'string' ? evt : (evt?.status ?? evt?.state)
         );
 
-        const patch: Partial<EngineSnapshot> = {};
+        const patch: Partial<EngineSnapshot> =
+          evt && typeof evt === 'object' ? this.extractAtmosEnginePatch(evt) : {};
         if (normalizedStatus) {
           patch.status = normalizedStatus;
           if (normalizedStatus !== 'error') {
@@ -413,8 +506,28 @@ class AudioEngineController {
     if (!bridge) return;
     const { dsp, volume } = this.engineState;
     try {
+      // Inspect native engine capabilities first (including hardware-gated nativeAtmosSupported)
+      let nativeAtmosSupported = false;
+      if (bridge.getState) {
+        const snap = await bridge.getState();
+        nativeAtmosSupported = snap?.nativeAtmosSupported === true;
+        const patch = this.extractAtmosEnginePatch(snap);
+        patch.nativeAtmosSupported = nativeAtmosSupported;
+
+        // Keep the user's saved choice as authoritative when nativeAtmosSupported is true
+        const savedChoice = loadSavedAtmosEngine();
+        if (nativeAtmosSupported) {
+          patch.atmosEngine = savedChoice;
+        }
+        this.setEngineState(patch);
+
+        if (nativeAtmosSupported && bridge.setAtmosEngine) {
+          await bridge.setAtmosEngine(savedChoice);
+        }
+      }
+
       await bridge.setVolume(volume);
-      if (bridge.atmosSupported && bridge.setAtmosMode) {
+      if ((this.engineState.atmosSupported || bridge.atmosSupported) && bridge.setAtmosMode) {
         await bridge.setAtmosMode(dsp.atmosMode);
       }
       if (bridge.setEq) {
@@ -525,6 +638,7 @@ class AudioEngineController {
     this.progressState = { currentTime: 0, duration: track.duration || 0 };
     this.emitProgress();
 
+    const isAtmosTrack = track.tier === 'atmos' || Boolean(track.isAtmos);
     this.setEngineState({
       activeTrackId: track.id,
       status: 'loading',
@@ -534,6 +648,11 @@ class AudioEngineController {
       liveSampleRate: track.sampleRate,
       liveBitDepth: track.bitDepth,
       liveAtmosObjects: track.atmosObjects,
+      activeAtmosEngine: isAtmosTrack
+        ? this.engineState.nativeAtmosSupported
+          ? this.engineState.atmosEngine
+          : 'vanta'
+        : null,
     });
 
     const bridge = window.voidAudio;
@@ -560,6 +679,7 @@ class AudioEngineController {
       try {
         await bridge.play({ source: sourceStr });
         this.setEngineState({ status: 'playing', errorMessage: null });
+        void this.refreshNativeState();
       } catch (err) {
         this.setEngineState({
           status: 'error',
@@ -718,7 +838,7 @@ class AudioEngineController {
   }
 
   async stop(): Promise<void> {
-    this.setEngineState({ status: 'stopped' });
+    this.setEngineState({ status: 'stopped', activeAtmosEngine: null });
     if (this.activeBackend === 'native' && window.voidAudio) {
       try {
         await window.voidAudio.stop();
@@ -780,9 +900,32 @@ class AudioEngineController {
     return nextDsp;
   }
 
+  async setAtmosEngine(engine: VoidAtmosEngine): Promise<void> {
+    persistAtmosEngine(engine);
+    const isAtmosActive = Boolean(
+      this.activeTrack && (this.activeTrack.tier === 'atmos' || this.activeTrack.isAtmos)
+    );
+    this.setEngineState({
+      atmosEngine: engine,
+      ...(isAtmosActive ? { activeAtmosEngine: engine } : {}),
+    });
+
+    if (window.voidAudio?.setAtmosEngine) {
+      try {
+        await window.voidAudio.setAtmosEngine(engine);
+        await this.refreshNativeState();
+      } catch (err) {
+        console.error('[VANTA] window.voidAudio.setAtmosEngine failed:', err);
+      }
+    }
+  }
+
   async setAtmosMode(mode: VoidAtmosMode): Promise<void> {
     this.updateDsp({ atmosMode: mode });
-    if (window.voidAudio?.atmosSupported && window.voidAudio.setAtmosMode) {
+    if (
+      (this.engineState.atmosSupported || window.voidAudio?.atmosSupported) &&
+      window.voidAudio?.setAtmosMode
+    ) {
       await window.voidAudio.setAtmosMode(mode);
     }
   }

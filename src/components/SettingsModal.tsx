@@ -1,6 +1,8 @@
-import { X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Check, ChevronDown, X } from 'lucide-react';
 import { audioEngine } from '../audio/engine';
 import type { EngineSnapshot, ThemeMode } from '../types/music';
+import type { VoidAtmosEngine } from '../types/voidAudio';
 
 interface SettingsModalProps {
   open: boolean;
@@ -12,6 +14,11 @@ interface SettingsModalProps {
   engine: EngineSnapshot;
 }
 
+const ATMOS_ENGINE_OPTIONS: ReadonlyArray<{ value: VoidAtmosEngine; label: string }> = [
+  { value: 'vanta', label: 'VANTA Dolby Atmos' },
+  { value: 'native', label: 'Native Dolby Atmos' },
+];
+
 export function SettingsModal({
   open,
   onClose,
@@ -21,7 +28,46 @@ export function SettingsModal({
   onToggleAmbience,
   engine,
 }: SettingsModalProps) {
+  const [atmosMenuOpen, setAtmosMenuOpen] = useState(false);
+  const dropdownRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) {
+      setAtmosMenuOpen(false);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!atmosMenuOpen) return;
+
+    const handlePointerDown = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setAtmosMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setAtmosMenuOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [atmosMenuOpen]);
+
   if (!open) return null;
+
+  const selectedAtmosOption =
+    ATMOS_ENGINE_OPTIONS.find((opt) => opt.value === engine.atmosEngine) ?? ATMOS_ENGINE_OPTIONS[0];
+
+  const handleSelectAtmosEngine = (next: VoidAtmosEngine) => {
+    setAtmosMenuOpen(false);
+    void audioEngine.setAtmosEngine(next);
+  };
 
   return (
     <div
@@ -29,7 +75,7 @@ export function SettingsModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-2xl border border-[var(--border-strong)] bg-[var(--bg)] overflow-hidden"
+        className="w-full max-w-md rounded-2xl border border-[var(--border-strong)] bg-[var(--bg)] overflow-visible"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -109,6 +155,68 @@ export function SettingsModal({
               />
             </button>
           </section>
+
+          {/* Hardware-Gated Dolby Atmos Engine Selector (only rendered when nativeAtmosSupported === true) */}
+          {engine.nativeAtmosSupported === true && (
+            <section className="space-y-2.5 pb-4 border-b border-[var(--border)]">
+              <div>
+                <div className="text-xs font-medium text-[var(--fg)]">Dolby Atmos Engine</div>
+                <div className="text-[11px] text-[var(--fg-muted)] mt-0.5">
+                  Applies to Dolby Atmos tracks only
+                </div>
+              </div>
+
+              <div ref={dropdownRef} className="relative">
+                <button
+                  type="button"
+                  aria-haspopup="listbox"
+                  aria-expanded={atmosMenuOpen}
+                  onClick={() => setAtmosMenuOpen((prev) => !prev)}
+                  className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-xs font-medium text-[var(--fg)] transition-colors cursor-pointer ${
+                    atmosMenuOpen
+                      ? 'border-[var(--fg)] bg-[var(--bg-surface-hover)]'
+                      : 'border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)]'
+                  }`}
+                >
+                  <span className="truncate">{selectedAtmosOption.label}</span>
+                  <ChevronDown
+                    className={`w-4 h-4 text-[var(--fg-muted)] shrink-0 transition-transform duration-200 ${
+                      atmosMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {atmosMenuOpen && (
+                  <div
+                    role="listbox"
+                    aria-label="Dolby Atmos Engine"
+                    className="absolute left-0 right-0 top-full mt-1.5 z-20 rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] p-1 shadow-[0_14px_40px_rgba(0,0,0,0.55)]"
+                  >
+                    {ATMOS_ENGINE_OPTIONS.map((option) => {
+                      const isSelected = option.value === engine.atmosEngine;
+                      return (
+                        <button
+                          key={option.value}
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          onClick={() => handleSelectAtmosEngine(option.value)}
+                          className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs text-left transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'bg-[var(--bg-surface-hover)] text-[var(--fg)] font-medium'
+                              : 'text-[var(--fg-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--fg)]'
+                          }`}
+                        >
+                          <span>{option.label}</span>
+                          {isSelected && <Check className="w-3.5 h-3.5 text-[var(--fg)] shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
 
           {/* Audio Engine Defaults */}
           <section className="space-y-3">

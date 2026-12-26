@@ -56,6 +56,12 @@ export function buildTechSpecReadout(track: Track, engine: EngineSnapshot): stri
   }
 
   if (track.tier === 'atmos' || track.isAtmos) {
+    if (engine.activeAtmosEngine === 'native') {
+      const sr = formatSampleRate(sampleRate ?? 48000);
+      const objLabel = atmosObjects ? `${atmosObjects} Objects` : 'Spatial Objects';
+      return `${sr} · ${objLabel} · Native macOS Atmos`;
+    }
+
     const atmosBadge = resolveAtmosBadge(codec, sampleRate);
     const isTrueHd =
       atmosBadge === 'Dolby Atmos · Hi-Res Lossless' ||

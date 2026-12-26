@@ -1,5 +1,7 @@
 export type VoidAtmosMode = 'binaural' | 'speaker' | 'stereo';
 
+export type VoidAtmosEngine = 'vanta' | 'native';
+
 export type VoidPlaybackStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'stopped' | 'error';
 
 export interface VoidEqBand {
@@ -67,6 +69,10 @@ export interface VoidStateChangeEvent {
   sampleRate?: number;
   bitDepth?: number;
   atmosMode?: VoidAtmosMode;
+  atmosSupported?: boolean;
+  nativeAtmosSupported?: boolean;
+  atmosEngine?: VoidAtmosEngine | string;
+  activeAtmosEngine?: VoidAtmosEngine | string | null;
   atmosObjects?: number;
   atmosObjectCount?: number;
   bitPerfectActive?: boolean;
@@ -118,6 +124,7 @@ export interface VoidPickFilesOptions {
 export interface VoidAudioBridge {
   readonly version?: string;
   readonly atmosSupported?: boolean;
+  readonly nativeAtmosSupported?: boolean;
   pickFiles?(options?: VoidPickFilesOptions): Promise<string[]>;
   play(request: VoidPlayRequest): Promise<void> | void;
   pause(): Promise<void> | void;
@@ -129,6 +136,7 @@ export interface VoidAudioBridge {
   getPosition?(): Promise<number>;
   probeMetadata(request: VoidProbeRequest): Promise<VoidAudioMetadata>;
   setAtmosMode?(mode: VoidAtmosMode): Promise<void> | void;
+  setAtmosEngine?(engine: VoidAtmosEngine): Promise<void> | void;
   setEq?(bands: VoidEqBand[]): Promise<void> | void;
   setLoudnessNormalization?(enabled: boolean, targetLufs?: number): Promise<void> | void;
   setLoudnessNorm?(enabled: boolean, targetLufs?: number): Promise<void> | void;
