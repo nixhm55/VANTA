@@ -139,18 +139,18 @@ interface FormatBadgeProps {
 export function FormatBadge({ tier, label, compact = false }: FormatBadgeProps) {
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-pill)] text-[var(--fg)] select-none ${
+      className={`inline-flex items-center gap-1.5 rounded-full border border-[var(--border-strong)] bg-[var(--bg-pill)] text-[var(--fg)] select-none whitespace-nowrap ${
         compact ? 'px-2 py-0.5 text-[10px]' : 'px-2.5 py-1 text-[11px]'
       } font-medium tracking-[0.04em]`}
     >
       {tier === 'dsd' && (
-        <DsdLogoSvg className={compact ? 'h-2.5 w-auto' : 'h-3 w-auto'} />
+        <DsdLogoSvg className={compact ? 'h-2.5 w-auto shrink-0' : 'h-3 w-auto shrink-0'} />
       )}
       {tier === 'atmos' && (
-        <DolbyDoubleDSvg className={compact ? 'h-2.5 w-auto' : 'h-3 w-auto'} />
+        <DolbyDoubleDSvg className={compact ? 'h-2.5 w-auto shrink-0' : 'h-3 w-auto shrink-0'} />
       )}
       {(tier === 'lossless' || tier === 'hires') && (
-        <TwinWaveIcon className={compact ? 'h-2.5 w-auto' : 'h-3 w-auto'} />
+        <TwinWaveIcon className={compact ? 'h-2.5 w-auto shrink-0' : 'h-3 w-auto shrink-0'} />
       )}
       <span>{label}</span>
     </span>

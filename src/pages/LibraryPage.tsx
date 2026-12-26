@@ -117,7 +117,7 @@ export function LibraryPage({
                   )}
                 </div>
 
-                <div className="hidden sm:flex items-center">
+                <div className="hidden sm:flex items-center shrink-0">
                   <FormatBadge tier={track.tier} label={track.badge} compact />
                 </div>
 

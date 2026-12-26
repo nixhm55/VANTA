@@ -1,10 +1,10 @@
 import { useRef, useState } from 'react';
-import { FolderOpen, FolderPlus, HardDrive, Loader2, Upload } from 'lucide-react';
+import { AlertCircle, FolderOpen, FolderPlus, HardDrive, Loader2, Upload } from 'lucide-react';
 import {
   FILE_INPUT_ACCEPT,
   SUPPORTED_FORMAT_DIRECTORY,
 } from '../audio/formatClassifier';
-import { hasNativeFilePicker, localTrackSource } from '../audio/sources';
+import { hasNativeFilePicker, localTrackSource, type TrackImportSummary } from '../audio/sources';
 import { DolbyDoubleDSvg, DsdLogoSvg, TwinWaveIcon } from '../components/FormatMarks';
 import type { Track } from '../types/music';
 
@@ -19,17 +19,25 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
   const [isImporting, setIsImporting] = useState(false);
   const [pathInput, setPathInput] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessages, setErrorMessages] = useState<string[]>([]);
 
   const isNative = engineMode === 'native';
   const nativePickerAvailable = isNative && hasNativeFilePicker();
 
-  const finishImport = (tracks: Track[], skippedCount: number) => {
+  const finishImport = (result: TrackImportSummary) => {
+    const { tracks, skippedCount, errors } = result;
+    setErrorMessages(errors);
+
     if (tracks.length === 0) {
-      setStatusMessage(
-        skippedCount > 0
-          ? `Filtered out ${skippedCount} unsupported or OS junk file${skippedCount > 1 ? 's' : ''}.`
-          : 'No supported audio files selected.'
-      );
+      if (errors.length === 0) {
+        setStatusMessage(
+          skippedCount > 0
+            ? `Filtered out ${skippedCount} unsupported or OS junk file${skippedCount > 1 ? 's' : ''}.`
+            : 'No supported audio files selected.'
+        );
+      } else {
+        setStatusMessage(null);
+      }
       return;
     }
 
@@ -46,12 +54,18 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
   const handleSelectFiles = async () => {
     if (isImporting) return;
     setStatusMessage(null);
+    setErrorMessages([]);
 
     if (nativePickerAvailable && localTrackSource.pickNativeTracks) {
       setIsImporting(true);
       try {
         const result = await localTrackSource.pickNativeTracks({ multiple: true });
-        finishImport(result.tracks, result.skippedCount);
+        finishImport(result);
+      } catch (err) {
+        console.error('[VANTA] Failed to select native audio files:', err);
+        setErrorMessages([
+          err instanceof Error ? err.message : 'Failed to open native audio file picker.',
+        ]);
       } finally {
         setIsImporting(false);
       }
@@ -64,13 +78,19 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
   const handleSelectFolder = async () => {
     if (isImporting || !nativePickerAvailable || !localTrackSource.pickNativeTracks) return;
     setStatusMessage(null);
+    setErrorMessages([]);
     setIsImporting(true);
     try {
       const result = await localTrackSource.pickNativeTracks({
         multiple: true,
         directories: true,
       });
-      finishImport(result.tracks, result.skippedCount);
+      finishImport(result);
+    } catch (err) {
+      console.error('[VANTA] Failed to add native audio folder:', err);
+      setErrorMessages([
+        err instanceof Error ? err.message : 'Failed to scan selected folder.',
+      ]);
     } finally {
       setIsImporting(false);
     }
@@ -80,9 +100,15 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
     if (isImporting || files.length === 0) return;
     setIsImporting(true);
     setStatusMessage(null);
+    setErrorMessages([]);
     try {
       const result = await localTrackSource.importFromBrowserFiles(files);
-      finishImport(result.tracks, result.skippedCount);
+      finishImport(result);
+    } catch (err) {
+      console.error('[VANTA] Failed to import browser files:', err);
+      setErrorMessages([
+        err instanceof Error ? err.message : 'Failed to read selected audio files.',
+      ]);
     } finally {
       setIsImporting(false);
     }
@@ -93,14 +119,22 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
     if (isImporting || !pathInput.trim()) return;
     setIsImporting(true);
     setStatusMessage(null);
+    setErrorMessages([]);
     try {
       const paths = pathInput
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter(Boolean);
       const result = await localTrackSource.importFromPaths(paths);
-      setPathInput('');
-      finishImport(result.tracks, result.skippedCount);
+      if (result.tracks.length > 0) {
+        setPathInput('');
+      }
+      finishImport(result);
+    } catch (err) {
+      console.error('[VANTA] Failed to load pasted local path:', err);
+      setErrorMessages([
+        err instanceof Error ? err.message : 'Failed to load the specified local path.',
+      ]);
     } finally {
       setIsImporting(false);
     }
@@ -205,7 +239,7 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
               type="text"
               value={pathInput}
               onChange={(e) => setPathInput(e.target.value)}
-              placeholder="Or paste a local file path (e.g. /Users/you/Music/Master.dsf)"
+              placeholder="Or paste a local file path (e.g. /Users/you/Music/Master.mka)"
               className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] focus:border-[var(--border-strong)] focus:outline-none text-xs text-[var(--fg)] placeholder:text-[var(--fg-subtle)]"
             />
           </div>
@@ -218,6 +252,26 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
           </button>
         </div>
       </form>
+
+      {errorMessages.length > 0 && (
+        <div
+          role="alert"
+          className="mt-4 px-4 py-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] flex items-start gap-2.5 text-xs text-[var(--fg)]"
+        >
+          <AlertCircle className="w-4 h-4 text-[var(--fg-muted)] shrink-0 mt-0.5" />
+          <div className="space-y-1 leading-relaxed">
+            {errorMessages.slice(0, 5).map((msg, idx) => (
+              <p key={idx}>{msg}</p>
+            ))}
+            {errorMessages.length > 5 && (
+              <p className="text-[var(--fg-muted)]">
+                +{errorMessages.length - 5} more error{errorMessages.length - 5 > 1 ? 's' : ''} (see
+                console)
+              </p>
+            )}
+          </div>
+        </div>
+      )}
 
       {statusMessage && (
         <div className="mt-4 px-4 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--bg-surface)] text-xs text-[var(--fg-muted)]">
@@ -242,8 +296,8 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
               key={entry.tier}
               className="px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1.5 sm:gap-6"
             >
-              <div className="flex items-center gap-3 shrink-0">
-                <span className="inline-flex items-center gap-2 text-sm font-medium text-[var(--fg)] tracking-[-0.01em]">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="inline-flex items-center gap-2 text-sm font-medium text-[var(--fg)] tracking-[-0.01em] shrink-0">
                   {entry.tier === 'dsd' && <DsdLogoSvg className="h-3 w-auto" />}
                   {entry.tier === 'atmos' && <DolbyDoubleDSvg className="h-3 w-auto" />}
                   {(entry.tier === 'hires' || entry.tier === 'lossless') && (

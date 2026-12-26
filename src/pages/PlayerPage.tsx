@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from 'react';
+import { useRef, useState, useSyncExternalStore } from 'react';
 import {
   AlertCircle,
   ListMusic,
@@ -12,6 +12,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { audioEngine } from '../audio/engine';
+import { resolveAtmosBadge } from '../audio/formatClassifier';
 import { FormatBadge } from '../components/FormatMarks';
 import { LyricsPanel } from '../components/LyricsPanel';
 import { ProtectedCover } from '../components/ProtectedCover';
@@ -40,10 +41,26 @@ function ScrubbableSeekBar({ fallbackDuration }: { fallbackDuration: number }) {
     audioEngine.getProgressSnapshot
   );
   const [draggingTime, setDraggingTime] = useState<number | null>(null);
+  const draggingRef = useRef<number | null>(null);
 
-  const duration = progress.duration > 0 ? progress.duration : fallbackDuration;
-  const displayTime = draggingTime ?? progress.currentTime;
+  const duration =
+    Number.isFinite(progress.duration) && progress.duration > 0
+      ? progress.duration
+      : Number.isFinite(fallbackDuration) && fallbackDuration > 0
+        ? fallbackDuration
+        : 0;
+  const rawDisplay = draggingTime ?? progress.currentTime;
+  const displayTime = Number.isFinite(rawDisplay) ? Math.max(0, rawDisplay) : 0;
   const max = duration > 0 ? duration : 1;
+
+  const commitSeek = () => {
+    const target = draggingRef.current;
+    if (target !== null) {
+      draggingRef.current = null;
+      setDraggingTime(null);
+      void audioEngine.seek(target);
+    }
+  };
 
   return (
     <div className="w-full space-y-2">
@@ -53,25 +70,19 @@ function ScrubbableSeekBar({ fallbackDuration }: { fallbackDuration: number }) {
         max={max}
         step={0.1}
         value={Math.min(displayTime, max)}
-        onChange={(e) => setDraggingTime(Number.parseFloat(e.target.value))}
-        onMouseUp={() => {
-          if (draggingTime !== null) {
-            void audioEngine.seek(draggingTime);
-            setDraggingTime(null);
+        onChange={(e) => {
+          const val = Number.parseFloat(e.target.value);
+          if (Number.isFinite(val)) {
+            draggingRef.current = val;
+            setDraggingTime(val);
           }
         }}
-        onTouchEnd={() => {
-          if (draggingTime !== null) {
-            void audioEngine.seek(draggingTime);
-            setDraggingTime(null);
-          }
-        }}
+        onPointerUp={commitSeek}
+        onMouseUp={commitSeek}
+        onTouchEnd={commitSeek}
         onKeyUp={(e) => {
           if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-            if (draggingTime !== null) {
-              void audioEngine.seek(draggingTime);
-              setDraggingTime(null);
-            }
+            commitSeek();
           }
         }}
         aria-label="Seek track position"
@@ -101,6 +112,10 @@ export function PlayerPage({
   const [sidePanel, setSidePanel] = useState<SidePanelMode>('none');
 
   const isPlaying = engine.status === 'playing';
+  const activeBadge =
+    track.tier === 'atmos' || track.isAtmos
+      ? resolveAtmosBadge(engine.liveCodec ?? track.codec, engine.liveSampleRate ?? track.sampleRate)
+      : track.badge;
   const techSpec = buildTechSpecReadout(track, engine);
   const togglePanel = (target: 'lyrics' | 'queue') =>
     setSidePanel((curr) => (curr === target ? 'none' : target));
@@ -154,7 +169,7 @@ export function PlayerPage({
             )}
 
             <div className="mt-4 flex flex-col items-center gap-2">
-              <FormatBadge tier={track.tier} label={track.badge} />
+              <FormatBadge tier={track.tier} label={activeBadge} />
               <div className="text-[11px] tracking-[0.04em] text-[var(--fg-subtle)] tabular-nums">
                 {techSpec}
               </div>

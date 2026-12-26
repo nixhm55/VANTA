@@ -17,26 +17,38 @@ function buildCacheKey(trackId: string, stage: 'preview' | 'full'): string {
 
 export function resolveNativeCoverUrl(raw?: string): string | undefined {
   if (!raw) return undefined;
-  if (raw.startsWith('data:') || raw.startsWith('blob:') || raw.startsWith('http://') || raw.startsWith('https://')) {
-    return raw;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('https://')
+  ) {
+    return trimmed;
   }
   if (window.voidFilesystem?.getFileUrl) {
-    return window.voidFilesystem.getFileUrl(raw);
+    return window.voidFilesystem.getFileUrl(trimmed);
   }
-  return raw.startsWith('file://') ? raw : `file://${raw}`;
+  return trimmed.startsWith('file://') ? trimmed : `file://${trimmed}`;
 }
 
 async function downscaleToWebpDataUrl(sourceUrl: string, maxDim = 96): Promise<string | undefined> {
   try {
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    if (!sourceUrl.startsWith('data:') && !sourceUrl.startsWith('blob:')) {
+      img.crossOrigin = 'anonymous';
+    }
     await new Promise<void>((resolve, reject) => {
       img.onload = () => resolve();
       img.onerror = () => reject(new Error('Image decode failed'));
       img.src = sourceUrl;
     });
 
-    const scale = Math.min(1, maxDim / Math.max(img.naturalWidth || maxDim, img.naturalHeight || maxDim));
+    const scale = Math.min(
+      1,
+      maxDim / Math.max(img.naturalWidth || maxDim, img.naturalHeight || maxDim)
+    );
     const width = Math.max(1, Math.round((img.naturalWidth || maxDim) * scale));
     const height = Math.max(1, Math.round((img.naturalHeight || maxDim) * scale));
 
@@ -47,8 +59,21 @@ async function downscaleToWebpDataUrl(sourceUrl: string, maxDim = 96): Promise<s
     if (!ctx) return undefined;
     ctx.drawImage(img, 0, 0, width, height);
 
-    const webp = canvas.toDataURL('image/webp', 0.72);
-    return webp.startsWith('data:image/webp') ? webp : canvas.toDataURL('image/jpeg', 0.75);
+    try {
+      const webp = canvas.toDataURL('image/webp', 0.72);
+      if (webp.startsWith('data:image/webp')) return webp;
+    } catch {
+      // Fall through to JPEG
+    }
+
+    try {
+      const jpeg = canvas.toDataURL('image/jpeg', 0.75);
+      if (jpeg.startsWith('data:image/jpeg')) return jpeg;
+    } catch {
+      // Fall through to undefined so caller uses original data URL
+    }
+
+    return undefined;
   } catch {
     return undefined;
   }
@@ -68,6 +93,10 @@ async function readFromCacheStorage(key: string): Promise<string | undefined> {
 }
 
 async function writeToCacheStorage(key: string, sourceUrl: string): Promise<string | undefined> {
+  // Never pass file:// or inline data: URLs through fetch() + Cache API in WKWebView
+  if (sourceUrl.startsWith('data:') || sourceUrl.startsWith('file://')) {
+    return sourceUrl;
+  }
   if (typeof caches === 'undefined') return sourceUrl;
   try {
     const response = await fetch(sourceUrl);
@@ -85,6 +114,8 @@ async function writeToCacheStorage(key: string, sourceUrl: string): Promise<stri
 /**
  * Returns a lightweight downscaled preview URL immediately if cached,
  * or creates one asynchronously from the raw cover source.
+ * If the source is a data:image/... URL and downscaling fails, falls back immediately
+ * to the original data URL.
  */
 export async function getOrCreatePreviewCover(
   trackId: string,
@@ -96,6 +127,7 @@ export async function getOrCreatePreviewCover(
 
   const resolvedPreview = resolveNativeCoverUrl(previewSource);
   if (resolvedPreview) {
+    // If native already provided a compact data:image/... thumbnail, render it directly
     memoryPreviewCache.set(trackId, resolvedPreview);
     return resolvedPreview;
   }
@@ -113,7 +145,7 @@ export async function getOrCreatePreviewCover(
   const downscaled = await downscaleToWebpDataUrl(resolvedFull, 96);
   const finalPreview = downscaled ?? resolvedFull;
   memoryPreviewCache.set(trackId, finalPreview);
-  if (downscaled) {
+  if (downscaled && !downscaled.startsWith('data:')) {
     void writeToCacheStorage(cacheKey, downscaled);
   }
   return finalPreview;
@@ -132,6 +164,12 @@ export function queueHighResCoverLoad(
 
   const resolvedFull = resolveNativeCoverUrl(fullSource);
   if (!resolvedFull) return Promise.resolve(undefined);
+
+  // Inline data:image/... URLs are already in memory; return directly without Cache API fetch
+  if (resolvedFull.startsWith('data:')) {
+    memoryFullCache.set(trackId, resolvedFull);
+    return Promise.resolve(resolvedFull);
+  }
 
   const task = bgQueue.then(async () => {
     const existing = memoryFullCache.get(trackId);

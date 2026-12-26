@@ -708,11 +708,20 @@ export async function probeBrowserFileMetadata(file: File): Promise<VoidAudioMet
     if (ext === 'flac') return await parseFlac(file);
     if (ext === 'wav') return await parseWav(file);
     if (ext === 'mp3') return await parseMp3(file);
-    if (ext === 'ec3') {
+    if (ext === 'ec3' || ext === 'eac3') {
       return {
         isAtmos: true,
         codec: 'E-AC-3 JOC',
         sampleRate: 48000,
+        fileSize: file.size,
+      };
+    }
+    if (ext === 'thd' || ext === 'mlp') {
+      return {
+        isAtmos: true,
+        codec: 'TrueHD Atmos',
+        sampleRate: 48000,
+        bitDepth: 24,
         fileSize: file.size,
       };
     }

@@ -12,6 +12,8 @@ export type FormatBadgeLabel =
   | 'DSD128'
   | 'DSD64'
   | 'DSD'
+  | 'Dolby Atmos · Hi-Res Lossless'
+  | 'Dolby Atmos · Lossless'
   | 'Dolby Atmos'
   | 'Hi-Res Lossless'
   | 'Lossless'

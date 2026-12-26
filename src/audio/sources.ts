@@ -6,7 +6,7 @@ import {
   classifyAudioTrack,
   getBaseName,
   getExtension,
-  isJunkOrUnsupportedFile,
+  isSupportedAudioFile,
   stripExtension,
 } from './formatClassifier';
 import { getOrCreatePreviewCover, resolveNativeCoverUrl } from './coverCache';
@@ -14,6 +14,7 @@ import { getOrCreatePreviewCover, resolveNativeCoverUrl } from './coverCache';
 export interface TrackImportSummary {
   tracks: Track[];
   skippedCount: number;
+  errors: string[];
 }
 
 /**
@@ -74,6 +75,16 @@ function fallbackTitleFromFileName(fileName: string): string {
   return clean || stripExtension(fileName) || 'Untitled';
 }
 
+function formatErrorMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  if (typeof err === 'string') return err;
+  try {
+    return JSON.stringify(err);
+  } catch {
+    return String(err);
+  }
+}
+
 async function probeBrowserAudioDuration(objectUrl: string): Promise<number> {
   return new Promise((resolve) => {
     const audio = new Audio();
@@ -95,17 +106,79 @@ async function probeBrowserAudioDuration(objectUrl: string): Promise<number> {
   });
 }
 
+function extractMetadataCoverSources(meta?: VoidAudioMetadata): {
+  previewCandidate?: string;
+  fullCandidate?: string;
+} {
+  if (!meta) return {};
+
+  const nonEmpty = (val: unknown): string | undefined =>
+    typeof val === 'string' && val.trim().length > 0 ? val.trim() : undefined;
+
+  // Ordered from inline data URLs (guaranteed to render in WKWebView) to path/URL fields
+  const dataUrlCandidates = [
+    nonEmpty(meta.coverDataUrl),
+    nonEmpty(meta.coverArt),
+    nonEmpty(meta.coverUrl),
+    nonEmpty(meta.artwork),
+    nonEmpty(meta.cover),
+    nonEmpty(meta.coverThumbDataUrl),
+    nonEmpty(meta.coverPreviewDataUrl),
+  ].filter((v): v is string => Boolean(v));
+
+  const inlineDataUrl = dataUrlCandidates.find((v) => v.startsWith('data:image/'));
+  const previewCandidate =
+    nonEmpty(meta.coverThumbDataUrl) ??
+    nonEmpty(meta.coverPreviewDataUrl) ??
+    inlineDataUrl ??
+    dataUrlCandidates[0];
+
+  const pathCandidate = nonEmpty(meta.coverLargePath) ?? nonEmpty(meta.coverPath);
+  const fullCandidate =
+    nonEmpty(meta.coverDataUrl) ??
+    nonEmpty(meta.coverArt) ??
+    nonEmpty(meta.coverUrl) ??
+    nonEmpty(meta.artwork) ??
+    nonEmpty(meta.cover) ??
+    pathCandidate ??
+    previewCandidate;
+
+  return { previewCandidate, fullCandidate };
+}
+
+interface BuildTrackOutcome {
+  track: Track | null;
+  error?: string;
+}
+
 async function buildTrackFromNativePath(
   rawPath: string,
   sizeHint?: number
-): Promise<Track | null> {
+): Promise<BuildTrackOutcome> {
   const normalizedPath = normalizeLocalPath(rawPath);
-  if (!normalizedPath || !isAbsoluteOsPath(normalizedPath)) return null;
-  if (isJunkOrUnsupportedFile(normalizedPath, sizeHint)) return null;
+  if (!normalizedPath || !isAbsoluteOsPath(normalizedPath)) {
+    const msg = `Invalid local path (must be an absolute OS path): ${rawPath}`;
+    console.error('[VANTA] Rejected local path:', msg);
+    return { track: null, error: msg };
+  }
 
   const fileName = getBaseName(normalizedPath);
+  if (!isSupportedAudioFile(normalizedPath, sizeHint)) {
+    const ext = getExtension(fileName);
+    const reason =
+      typeof sizeHint === 'number' && sizeHint <= 0
+        ? 'file is empty (0 bytes)'
+        : ext
+          ? `unsupported file extension .${ext}`
+          : 'missing or unsupported audio extension';
+    const msg = `Skipped "${fileName}": ${reason}`;
+    console.error('[VANTA] Rejected audio file:', normalizedPath, '-', reason);
+    return { track: null, error: msg };
+  }
+
   const ext = getExtension(fileName);
   let meta: VoidAudioMetadata | undefined;
+  let probeError: string | undefined;
 
   if (window.voidAudio?.probeMetadata) {
     try {
@@ -113,7 +186,10 @@ async function buildTrackFromNativePath(
         source: normalizedPath,
         extractCover: true,
       });
-    } catch {
+    } catch (err) {
+      const detail = formatErrorMessage(err);
+      probeError = `Metadata probe failed for "${fileName}": ${detail}`;
+      console.error('[VANTA] window.voidAudio.probeMetadata failed:', normalizedPath, err);
       meta = undefined;
     }
   }
@@ -121,45 +197,63 @@ async function buildTrackFromNativePath(
   const classification = classifyAudioTrack(normalizedPath, meta);
   const id = makeTrackId(fileName);
 
-  const coverFullSource = resolveNativeCoverUrl(meta?.coverDataUrl ?? meta?.coverPath);
-  const coverPreviewUrl = await getOrCreatePreviewCover(
-    id,
-    meta?.coverPreviewDataUrl,
-    coverFullSource
-  );
+  const { previewCandidate, fullCandidate } = extractMetadataCoverSources(meta);
+  const coverFullSource = resolveNativeCoverUrl(fullCandidate);
+  const coverPreviewUrl = await getOrCreatePreviewCover(id, previewCandidate, coverFullSource);
+
+  const rawDuration =
+    typeof meta?.duration === 'number' && Number.isFinite(meta.duration) && meta.duration > 0
+      ? meta.duration
+      : typeof meta?.durationSec === 'number' &&
+          Number.isFinite(meta.durationSec) &&
+          meta.durationSec > 0
+        ? meta.durationSec
+        : 0;
 
   return {
-    id,
-    title: meta?.title?.trim() || fallbackTitleFromFileName(fileName),
-    artist: meta?.artist?.trim() || '',
-    album: meta?.album?.trim() || '',
-    fileName,
-    extension: `.${ext}`,
-    fileSize: meta?.fileSize ?? sizeHint,
-    duration: meta?.duration ?? 0,
-    tier: classification.tier,
-    badge: classification.badge,
-    codec: classification.codec,
-    sampleRate: meta?.sampleRate,
-    bitDepth: meta?.bitDepth,
-    channels: meta?.channels,
-    dsdRate: classification.dsdRate,
-    isAtmos: classification.isAtmos,
-    atmosObjects: meta?.atmosObjects,
-    source: {
-      kind: 'native-path',
-      path: normalizedPath,
+    track: {
+      id,
+      title: meta?.title?.trim() || fallbackTitleFromFileName(fileName),
+      artist: meta?.artist?.trim() || '',
+      album: meta?.album?.trim() || '',
+      fileName,
+      extension: `.${ext}`,
+      fileSize: meta?.fileSize ?? sizeHint,
+      duration: rawDuration,
+      tier: classification.tier,
+      badge: classification.badge,
+      codec: classification.codec,
+      sampleRate: meta?.sampleRate,
+      bitDepth: meta?.bitDepth,
+      channels: meta?.channels,
+      dsdRate: classification.dsdRate,
+      isAtmos: classification.isAtmos,
+      atmosObjects: meta?.atmosObjects,
+      source: {
+        kind: 'native-path',
+        path: normalizedPath,
+      },
+      coverPreviewUrl,
+      coverFullSource,
+      lyricsRaw: meta?.lyrics,
+      addedAt: Date.now(),
     },
-    coverPreviewUrl,
-    coverFullSource,
-    lyricsRaw: meta?.lyrics,
-    addedAt: Date.now(),
+    error: probeError,
   };
 }
 
-async function buildTrackFromBrowserFile(file: File): Promise<Track | null> {
-  if (isJunkOrUnsupportedFile(file.name, file.size)) {
-    return null;
+async function buildTrackFromBrowserFile(file: File): Promise<BuildTrackOutcome> {
+  if (!isSupportedAudioFile(file.name, file.size)) {
+    const ext = getExtension(file.name);
+    const reason =
+      file.size <= 0
+        ? 'file is empty (0 bytes)'
+        : ext
+          ? `unsupported file extension .${ext}`
+          : 'unsupported file';
+    const msg = `Skipped "${file.name}": ${reason}`;
+    console.error('[VANTA] Rejected browser file:', file.name, '-', reason);
+    return { track: null, error: msg };
   }
 
   const ext = getExtension(file.name);
@@ -181,32 +275,34 @@ async function buildTrackFromBrowserFile(file: File): Promise<Track | null> {
     : undefined;
 
   return {
-    id,
-    title: meta.title?.trim() || fallbackTitleFromFileName(file.name),
-    artist: meta.artist?.trim() || '',
-    album: meta.album?.trim() || '',
-    fileName: file.name,
-    extension: `.${ext}`,
-    fileSize: file.size,
-    duration,
-    tier: classification.tier,
-    badge: classification.badge,
-    codec: classification.codec,
-    sampleRate: meta.sampleRate,
-    bitDepth: meta.bitDepth,
-    channels: meta.channels,
-    dsdRate: classification.dsdRate,
-    isAtmos: classification.isAtmos,
-    atmosObjects: meta.atmosObjects,
-    source: {
-      kind: 'browser-file',
-      file,
-      objectUrl,
+    track: {
+      id,
+      title: meta.title?.trim() || fallbackTitleFromFileName(file.name),
+      artist: meta.artist?.trim() || '',
+      album: meta.album?.trim() || '',
+      fileName: file.name,
+      extension: `.${ext}`,
+      fileSize: file.size,
+      duration,
+      tier: classification.tier,
+      badge: classification.badge,
+      codec: classification.codec,
+      sampleRate: meta.sampleRate,
+      bitDepth: meta.bitDepth,
+      channels: meta.channels,
+      dsdRate: classification.dsdRate,
+      isAtmos: classification.isAtmos,
+      atmosObjects: meta.atmosObjects,
+      source: {
+        kind: 'browser-file',
+        file,
+        objectUrl,
+      },
+      coverPreviewUrl,
+      coverFullSource,
+      lyricsRaw: meta.lyrics,
+      addedAt: Date.now(),
     },
-    coverPreviewUrl,
-    coverFullSource,
-    lyricsRaw: meta.lyrics,
-    addedAt: Date.now(),
   };
 }
 
@@ -226,80 +322,100 @@ export const localTrackSource: TrackSourceProvider = {
   async pickNativeTracks(options?: VoidPickFilesOptions): Promise<TrackImportSummary> {
     // 1. Prefer window.voidAudio.pickFiles (VOID-ENGINE max native picker)
     if (typeof window.voidAudio?.pickFiles === 'function') {
-      const pickedPaths = await window.voidAudio.pickFiles({
-        multiple: options?.multiple ?? true,
-        directories: options?.directories ?? false,
-        extensions: options?.extensions ?? [...ACCEPTED_AUDIO_EXTENSIONS],
-      });
+      try {
+        const pickedPaths = await window.voidAudio.pickFiles({
+          multiple: options?.multiple ?? true,
+          directories: options?.directories ?? false,
+          extensions: options?.extensions ?? [...ACCEPTED_AUDIO_EXTENSIONS],
+        });
 
-      if (!Array.isArray(pickedPaths) || pickedPaths.length === 0) {
-        return { tracks: [], skippedCount: 0 };
+        if (!Array.isArray(pickedPaths) || pickedPaths.length === 0) {
+          return { tracks: [], skippedCount: 0, errors: [] };
+        }
+
+        return this.importFromPaths(pickedPaths);
+      } catch (err) {
+        const msg = `Native file picker failed: ${formatErrorMessage(err)}`;
+        console.error('[VANTA] window.voidAudio.pickFiles failed:', err);
+        return { tracks: [], skippedCount: 0, errors: [msg] };
       }
-
-      return this.importFromPaths(pickedPaths);
     }
 
     // 2. Fallback to window.voidFilesystem if injected
     const fs = window.voidFilesystem;
-    if (!fs) return { tracks: [], skippedCount: 0 };
+    if (!fs) return { tracks: [], skippedCount: 0, errors: [] };
 
     let picked: Array<string | VoidPickedFile> | null = null;
-    if (typeof fs.openAudioDialog === 'function') {
-      picked = await fs.openAudioDialog({
-        multiple: options?.multiple ?? true,
-        extensions: options?.extensions ?? [...ACCEPTED_AUDIO_EXTENSIONS],
-      });
-    } else if (typeof fs.openFileDialog === 'function') {
-      picked = await fs.openFileDialog({
-        multiple: options?.multiple ?? true,
-        filters: [{ name: 'Audiophile & Standard Audio', extensions: [...ACCEPTED_AUDIO_EXTENSIONS] }],
-      });
+    try {
+      if (typeof fs.openAudioDialog === 'function') {
+        picked = await fs.openAudioDialog({
+          multiple: options?.multiple ?? true,
+          extensions: options?.extensions ?? [...ACCEPTED_AUDIO_EXTENSIONS],
+        });
+      } else if (typeof fs.openFileDialog === 'function') {
+        picked = await fs.openFileDialog({
+          multiple: options?.multiple ?? true,
+          filters: [
+            { name: 'Audiophile & Standard Audio', extensions: [...ACCEPTED_AUDIO_EXTENSIONS] },
+          ],
+        });
+      }
+    } catch (err) {
+      const msg = `File dialog failed: ${formatErrorMessage(err)}`;
+      console.error('[VANTA] window.voidFilesystem file dialog failed:', err);
+      return { tracks: [], skippedCount: 0, errors: [msg] };
     }
 
     if (!picked || picked.length === 0) {
-      return { tracks: [], skippedCount: 0 };
+      return { tracks: [], skippedCount: 0, errors: [] };
     }
 
     const tracks: Track[] = [];
+    const errors: string[] = [];
     let skippedCount = 0;
 
     for (const item of picked) {
       const path = typeof item === 'string' ? item : item.path;
       const size = typeof item === 'string' ? undefined : item.size;
-      const track = await buildTrackFromNativePath(path, size);
-      if (track) tracks.push(track);
+      const outcome = await buildTrackFromNativePath(path, size);
+      if (outcome.track) tracks.push(outcome.track);
       else skippedCount += 1;
+      if (outcome.error) errors.push(outcome.error);
     }
 
-    return { tracks, skippedCount };
+    return { tracks, skippedCount, errors };
   },
 
   async importFromPaths(paths: string[]): Promise<TrackImportSummary> {
     const tracks: Track[] = [];
+    const errors: string[] = [];
     let skippedCount = 0;
 
     for (const rawPath of paths) {
       const clean = normalizeLocalPath(rawPath);
       if (!clean) continue;
-      const track = await buildTrackFromNativePath(clean);
-      if (track) tracks.push(track);
+      const outcome = await buildTrackFromNativePath(clean);
+      if (outcome.track) tracks.push(outcome.track);
       else skippedCount += 1;
+      if (outcome.error) errors.push(outcome.error);
     }
 
-    return { tracks, skippedCount };
+    return { tracks, skippedCount, errors };
   },
 
   async importFromBrowserFiles(files: FileList | File[]): Promise<TrackImportSummary> {
     const list = Array.from(files);
     const tracks: Track[] = [];
+    const errors: string[] = [];
     let skippedCount = 0;
 
     for (const file of list) {
-      const track = await buildTrackFromBrowserFile(file);
-      if (track) tracks.push(track);
+      const outcome = await buildTrackFromBrowserFile(file);
+      if (outcome.track) tracks.push(outcome.track);
       else skippedCount += 1;
+      if (outcome.error) errors.push(outcome.error);
     }
 
-    return { tracks, skippedCount };
+    return { tracks, skippedCount, errors };
   },
 };

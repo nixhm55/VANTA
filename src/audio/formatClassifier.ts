@@ -18,8 +18,8 @@ export const SUPPORTED_FORMAT_DIRECTORY: readonly SupportedFormatEntry[] = [
   {
     tier: 'atmos',
     name: 'Dolby Atmos',
-    extensions: '.m4a (E-AC-3 JOC), .ec3',
-    spec: '16-Object Spatial Audio · Cavern Binaural, Speaker Virtualizer & Stereo',
+    extensions: '.m4a (E-AC-3 JOC), .ec3, .eac3, .mka, .mkv, .thd, .mlp',
+    spec: 'TrueHD Lossless & E-AC-3 JOC Spatial Objects · Cavern Binaural, Speaker Virtualizer & Stereo',
   },
   {
     tier: 'hires',
@@ -45,6 +45,11 @@ export const ACCEPTED_AUDIO_EXTENSIONS = [
   'dsf',
   'dff',
   'ec3',
+  'eac3',
+  'mka',
+  'mkv',
+  'thd',
+  'mlp',
   'm4a',
   'flac',
   'wav',
@@ -59,7 +64,20 @@ export const ACCEPTED_AUDIO_EXTENSIONS = [
 export const FILE_INPUT_ACCEPT = ACCEPTED_AUDIO_EXTENSIONS.map((ext) => `.${ext}`).join(',');
 
 const JUNK_EXACT_NAMES = new Set(['.ds_store', 'thumbs.db', 'desktop.ini', 'icon\r', 'icon']);
-const JUNK_EXTENSIONS = new Set(['m3u', 'm3u8', 'pls', 'cue', 'log', 'nfo', 'txt', 'lrc', 'jpg', 'jpeg', 'png', 'webp']);
+const JUNK_EXTENSIONS = new Set([
+  'm3u',
+  'm3u8',
+  'pls',
+  'cue',
+  'log',
+  'nfo',
+  'txt',
+  'lrc',
+  'jpg',
+  'jpeg',
+  'png',
+  'webp',
+]);
 
 export function getExtension(fileNameOrPath: string): string {
   const normalized = fileNameOrPath.replace(/\\/g, '/');
@@ -103,6 +121,10 @@ export function isJunkOrUnsupportedFile(fileNameOrPath: string, size?: number): 
   return !(ACCEPTED_AUDIO_EXTENSIONS as readonly string[]).includes(ext);
 }
 
+export function isSupportedAudioFile(fileNameOrPath: string, size?: number): boolean {
+  return !isJunkOrUnsupportedFile(fileNameOrPath, size);
+}
+
 export interface ClassificationResult {
   tier: FormatTier;
   badge: FormatBadgeLabel;
@@ -111,12 +133,52 @@ export interface ClassificationResult {
   isAtmos: boolean;
 }
 
+export type AtmosBadgeLabel =
+  | 'Dolby Atmos · Hi-Res Lossless'
+  | 'Dolby Atmos · Lossless'
+  | 'Dolby Atmos';
+
+export function isTrueHdAtmosCodec(codec?: string): boolean {
+  const upper = (codec ?? '').trim().toUpperCase();
+  return (
+    upper === 'DOLBY ATMOS HI-RES' ||
+    upper === 'DOLBY ATMOS LOSSLESS' ||
+    upper.includes('ATMOS HI-RES') ||
+    upper.includes('ATMOS LOSSLESS') ||
+    upper.includes('TRUEHD')
+  );
+}
+
+export function resolveAtmosBadge(codec?: string, sampleRate?: number): AtmosBadgeLabel {
+  const upper = (codec ?? '').trim().toUpperCase();
+  const sr = typeof sampleRate === 'number' && Number.isFinite(sampleRate) ? sampleRate : 0;
+
+  if (
+    upper === 'DOLBY ATMOS HI-RES' ||
+    upper.includes('ATMOS HI-RES') ||
+    (upper.includes('TRUEHD') && sr > 48_000)
+  ) {
+    return 'Dolby Atmos · Hi-Res Lossless';
+  }
+
+  if (
+    upper === 'DOLBY ATMOS LOSSLESS' ||
+    upper.includes('ATMOS LOSSLESS') ||
+    upper.includes('TRUEHD')
+  ) {
+    return sr > 48_000 ? 'Dolby Atmos · Hi-Res Lossless' : 'Dolby Atmos · Lossless';
+  }
+
+  return 'Dolby Atmos';
+}
+
 export function classifyAudioTrack(
   fileNameOrPath: string,
   meta?: VoidAudioMetadata
 ): ClassificationResult {
   const ext = getExtension(fileNameOrPath);
-  const codecUpper = (meta?.codec ?? '').toUpperCase();
+  const rawCodec = (meta?.codecBadge ?? meta?.codec ?? '').trim();
+  const codecUpper = rawCodec.toUpperCase();
 
   // 1. DSD (.dsf, .dff or native DSD metadata — strictly from binary samplingFreq / dsdRate)
   if (ext === 'dsf' || ext === 'dff' || meta?.isDsd || codecUpper.includes('DSD')) {
@@ -126,6 +188,12 @@ export function classifyAudioTrack(
       else if (meta.sampleRate >= 10_000_000) dsdRate = 256;
       else if (meta.sampleRate >= 5_000_000) dsdRate = 128;
       else if (meta.sampleRate >= 2_000_000) dsdRate = 64;
+    }
+    if (!dsdRate) {
+      if (codecUpper.includes('512')) dsdRate = 512;
+      else if (codecUpper.includes('256')) dsdRate = 256;
+      else if (codecUpper.includes('128')) dsdRate = 128;
+      else if (codecUpper.includes('64')) dsdRate = 64;
     }
     const badge: FormatBadgeLabel =
       dsdRate === 512
@@ -146,9 +214,12 @@ export function classifyAudioTrack(
     };
   }
 
-  // 2. Dolby Atmos (.ec3, E-AC-3 JOC, TrueHD Atmos — strictly from binary stsd/dec3 or native metadata)
+  // 2. Dolby Atmos (TrueHD Hi-Res, TrueHD Lossless, or E-AC-3 JOC — strictly from binary / native metadata)
+  const isTrueHdExt = ext === 'thd' || ext === 'mlp';
   if (
     ext === 'ec3' ||
+    ext === 'eac3' ||
+    isTrueHdExt ||
     meta?.isAtmos ||
     codecUpper.includes('EC-3') ||
     codecUpper.includes('EAC3') ||
@@ -157,10 +228,12 @@ export function classifyAudioTrack(
     codecUpper.includes('ATMOS') ||
     codecUpper.includes('TRUEHD')
   ) {
+    const effectiveCodec = rawCodec || (isTrueHdExt ? 'TrueHD Atmos' : 'E-AC-3 JOC');
+    const badge = resolveAtmosBadge(effectiveCodec, meta?.sampleRate);
     return {
       tier: 'atmos',
-      badge: 'Dolby Atmos',
-      codec: meta?.codec || 'E-AC-3 JOC',
+      badge,
+      codec: effectiveCodec,
       isAtmos: true,
     };
   }
@@ -181,7 +254,7 @@ export function classifyAudioTrack(
     return {
       tier: isHiRes ? 'hires' : 'lossless',
       badge: isHiRes ? 'Hi-Res Lossless' : 'Lossless',
-      codec: meta?.codec || defaultCodec,
+      codec: rawCodec || defaultCodec,
       isAtmos: false,
     };
   }
@@ -190,7 +263,7 @@ export function classifyAudioTrack(
   return {
     tier: 'standard',
     badge: 'Standard',
-    codec: meta?.codec || ext.toUpperCase() || 'AUDIO',
+    codec: rawCodec || ext.toUpperCase() || 'AUDIO',
     isAtmos: false,
   };
 }

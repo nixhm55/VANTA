@@ -1,3 +1,4 @@
+import { isTrueHdAtmosCodec, resolveAtmosBadge } from '../audio/formatClassifier';
 import type { EngineSnapshot, Track } from '../types/music';
 
 export function formatDuration(seconds: number): string {
@@ -55,6 +56,25 @@ export function buildTechSpecReadout(track: Track, engine: EngineSnapshot): stri
   }
 
   if (track.tier === 'atmos' || track.isAtmos) {
+    const atmosBadge = resolveAtmosBadge(codec, sampleRate);
+    const isTrueHd =
+      atmosBadge === 'Dolby Atmos · Hi-Res Lossless' ||
+      atmosBadge === 'Dolby Atmos · Lossless' ||
+      track.badge === 'Dolby Atmos · Hi-Res Lossless' ||
+      track.badge === 'Dolby Atmos · Lossless' ||
+      isTrueHdAtmosCodec(codec);
+
+    if (isTrueHd) {
+      const bits = bitDepth && bitDepth > 0 ? bitDepth : 24;
+      const defaultRate =
+        atmosBadge === 'Dolby Atmos · Hi-Res Lossless' ||
+        track.badge === 'Dolby Atmos · Hi-Res Lossless'
+          ? 96000
+          : 48000;
+      const sr = formatSampleRate(sampleRate ?? defaultRate);
+      return `${bits}-bit · ${sr} · TrueHD Spatial Objects`;
+    }
+
     const sr = formatSampleRate(sampleRate ?? 48000);
     const objLabel = atmosObjects ? `${atmosObjects} Objects` : 'Spatial Objects';
     const modeLabel =

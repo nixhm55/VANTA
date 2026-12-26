@@ -45,6 +45,7 @@ export function App() {
   const [activeTrackId, setActiveTrackId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [dspOpen, setDspOpen] = useState(false);
+  const [dropError, setDropError] = useState<string | null>(null);
 
   const activeIndex = useMemo(
     () => tracks.findIndex((t) => t.id === activeTrackId),
@@ -154,11 +155,23 @@ export function App() {
       const custom = event as CustomEvent<{ paths?: string[] }>;
       const paths = custom.detail?.paths;
       if (!Array.isArray(paths) || paths.length === 0) return;
-      void localTrackSource.importFromPaths(paths).then((result) => {
-        if (result.tracks.length > 0) {
-          handleTracksImported(result.tracks);
-        }
-      });
+      setDropError(null);
+      void localTrackSource
+        .importFromPaths(paths)
+        .then((result) => {
+          if (result.errors.length > 0) {
+            setDropError(result.errors[0]);
+          }
+          if (result.tracks.length > 0) {
+            handleTracksImported(result.tracks);
+          } else if (result.errors.length === 0) {
+            setDropError('No supported audio files found in dropped items.');
+          }
+        })
+        .catch((err) => {
+          console.error('[VANTA] Native file drop import failed:', err);
+          setDropError(err instanceof Error ? err.message : 'Failed to import dropped files.');
+        });
     };
 
     window.addEventListener('void:file-drop', onVoidFileDrop);
@@ -254,6 +267,23 @@ export function App() {
         onClose={() => setDspOpen(false)}
         engine={engine}
       />
+
+      {dropError && (
+        <div
+          role="alert"
+          className="fixed bottom-5 right-5 z-50 max-w-md rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 py-3 text-xs text-[var(--fg)] shadow-lg flex items-start gap-3"
+        >
+          <span className="leading-relaxed">{dropError}</span>
+          <button
+            type="button"
+            onClick={() => setDropError(null)}
+            className="text-[var(--fg-muted)] hover:text-[var(--fg)] shrink-0 cursor-pointer"
+            aria-label="Dismiss error"
+          >
+            ✕
+          </button>
+        </div>
+      )}
     </div>
   );
 }

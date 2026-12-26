@@ -21,7 +21,9 @@ export interface VoidAudioMetadata {
   artist?: string;
   album?: string;
   duration?: number;
+  durationSec?: number;
   codec?: string;
+  codecBadge?: string;
   sampleRate?: number;
   bitDepth?: number;
   channels?: number;
@@ -32,9 +34,16 @@ export interface VoidAudioMetadata {
   atmosObjects?: number;
   atmosBedChannels?: string;
   coverDataUrl?: string;
-  coverPath?: string;
+  coverThumbDataUrl?: string;
   coverPreviewDataUrl?: string;
+  coverLargePath?: string;
+  coverPath?: string;
+  coverArt?: string;
+  coverUrl?: string;
+  artwork?: string;
+  cover?: string;
   lyrics?: string;
+  lyricsSynced?: boolean;
   fileSize?: number;
 }
 
@@ -50,25 +59,46 @@ export interface VoidProbeRequest {
 }
 
 export interface VoidStateChangeEvent {
-  status: VoidPlaybackStatus;
+  status?: VoidPlaybackStatus | string;
+  state?: VoidPlaybackStatus | string;
   source?: string;
   codec?: string;
+  codecBadge?: string;
   sampleRate?: number;
   bitDepth?: number;
   atmosMode?: VoidAtmosMode;
   atmosObjects?: number;
+  atmosObjectCount?: number;
   bitPerfectActive?: boolean;
+  bitPerfect?: boolean;
   dopActive?: boolean;
+  isDop?: boolean;
+  currentTime?: number;
+  position?: number;
+  positionSec?: number;
+  duration?: number;
+  durationSec?: number;
+  bufferedBytes?: number;
+  totalBytes?: number;
+  bufferRatio?: number;
 }
 
 export interface VoidProgressEvent {
-  currentTime: number;
-  duration: number;
+  currentTime?: number;
+  position?: number;
+  positionSec?: number;
+  duration?: number;
+  durationSec?: number;
+  bufferedBytes?: number;
+  totalBytes?: number;
+  bufferRatio?: number;
 }
 
 export interface VoidBufferEvent {
-  bufferedSeconds: number;
-  bufferRatio: number; // 0..1
+  bufferedSeconds?: number;
+  bufferRatio?: number; // 0..1
+  bufferedBytes?: number;
+  totalBytes?: number;
 }
 
 export interface VoidErrorEvent {
@@ -95,11 +125,15 @@ export interface VoidAudioBridge {
   stop(): Promise<void> | void;
   seek(seconds: number): Promise<void> | void;
   setVolume(volume: number): Promise<void> | void;
+  getState?(): Promise<VoidStateChangeEvent>;
+  getPosition?(): Promise<number>;
   probeMetadata(request: VoidProbeRequest): Promise<VoidAudioMetadata>;
   setAtmosMode?(mode: VoidAtmosMode): Promise<void> | void;
   setEq?(bands: VoidEqBand[]): Promise<void> | void;
   setLoudnessNormalization?(enabled: boolean, targetLufs?: number): Promise<void> | void;
+  setLoudnessNorm?(enabled: boolean, targetLufs?: number): Promise<void> | void;
   setTruePeakLimiter?(enabled: boolean, ceilingDb?: number): Promise<void> | void;
+  setLimiter?(enabled: boolean, ceilingDb?: number): Promise<void> | void;
   setBitPerfect?(enabled: boolean): Promise<void> | void;
   listOutputDevices?(): Promise<VoidOutputDevice[]>;
   selectOutputDevice?(deviceId: string): Promise<void> | void;

@@ -54,7 +54,18 @@ export function ProtectedCover({
     e.stopPropagation();
   };
 
-  const hasAnyImage = Boolean(previewUrl || highResUrl);
+  // If previewUrl is absent but fullSource is an inline data:/blob:/http(s): URL, render it immediately
+  const immediateSrc =
+    previewUrl ??
+    (fullSource &&
+    (fullSource.startsWith('data:') ||
+      fullSource.startsWith('blob:') ||
+      fullSource.startsWith('http://') ||
+      fullSource.startsWith('https://'))
+      ? fullSource
+      : undefined);
+
+  const hasAnyImage = Boolean(immediateSrc || highResUrl);
 
   return (
     <div
@@ -69,9 +80,9 @@ export function ProtectedCover({
         </div>
       ) : (
         <>
-          {previewUrl && (
+          {immediateSrc && (
             <img
-              src={previewUrl}
+              src={immediateSrc}
               alt={alt}
               draggable={false}
               loading="lazy"
@@ -79,7 +90,7 @@ export function ProtectedCover({
               className="vanta-cover-protected absolute inset-0 w-full h-full object-cover"
             />
           )}
-          {quality === 'high' && highResUrl && (
+          {quality === 'high' && highResUrl && highResUrl !== immediateSrc && (
             <img
               src={highResUrl}
               alt={alt}

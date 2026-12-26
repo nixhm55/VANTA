@@ -1,5 +1,12 @@
 import type { DspSettings, EngineSnapshot, ProgressSnapshot, Track } from '../types/music';
-import type { VoidAtmosMode, VoidEqBand, VoidUnsubscribe } from '../types/voidAudio';
+import type {
+  VoidAtmosMode,
+  VoidEqBand,
+  VoidPlaybackStatus,
+  VoidProgressEvent,
+  VoidStateChangeEvent,
+  VoidUnsubscribe,
+} from '../types/voidAudio';
 import { isAbsoluteOsPath, normalizeLocalPath } from './sources';
 
 export const DEFAULT_EQ_BANDS: VoidEqBand[] = [
@@ -73,6 +80,61 @@ function persistDsp(dsp: DspSettings): void {
 type Listener = () => void;
 
 const BROWSER_PLAYABLE_EXTS = new Set(['.mp3', '.mp4', '.wav', '.aac', '.ogg', '.m4a']);
+const NATIVE_POLL_INTERVAL_MS = 250;
+const NATIVE_PROGRESS_STALE_MS = 600;
+
+function normalizePlaybackStatus(raw: unknown): VoidPlaybackStatus | null {
+  if (typeof raw !== 'string') return null;
+  switch (raw.trim().toLowerCase()) {
+    case 'playing':
+      return 'playing';
+    case 'paused':
+      return 'paused';
+    case 'loading':
+    case 'buffering':
+      return 'loading';
+    case 'idle':
+      return 'idle';
+    case 'stopped':
+    case 'ended':
+      return 'stopped';
+    case 'error':
+      return 'error';
+    default:
+      return null;
+  }
+}
+
+function finiteNumber(...candidates: unknown[]): number | undefined {
+  for (const val of candidates) {
+    if (typeof val === 'number' && Number.isFinite(val)) {
+      return val;
+    }
+  }
+  return undefined;
+}
+
+function extractProgressMetrics(evt: VoidProgressEvent | VoidStateChangeEvent | null | undefined): {
+  currentTime?: number;
+  duration?: number;
+  bufferRatio?: number;
+} {
+  if (!evt || typeof evt !== 'object') return {};
+
+  const currentTime = finiteNumber(evt.positionSec, evt.currentTime, evt.position);
+  const duration = finiteNumber(evt.durationSec, evt.duration);
+
+  let bufferRatio = finiteNumber(evt.bufferRatio);
+  if (bufferRatio === undefined) {
+    const bufferedBytes = finiteNumber(evt.bufferedBytes);
+    const totalBytes = finiteNumber(evt.totalBytes);
+    if (bufferedBytes !== undefined && totalBytes !== undefined && totalBytes > 0) {
+      bufferRatio = bufferedBytes / totalBytes;
+    }
+  }
+
+  return { currentTime, duration, bufferRatio };
+}
 
 /**
  * Typed adapter wrapping window.voidAudio (Rust native audio engine + Cavern Atmos decoder)
@@ -89,6 +151,9 @@ class AudioEngineController {
   private activeTrack: Track | null = null;
   private activeBackend: 'native' | 'html' = 'html';
   private lastVolumeBeforeMute = 0.85;
+  private lastNativeProgressAt = 0;
+  private nativePollTimer: ReturnType<typeof setInterval> | null = null;
+  private nativePollInFlight = false;
 
   private engineState: EngineSnapshot;
   private progressState: ProgressSnapshot = { currentTime: 0, duration: 0 };
@@ -132,25 +197,95 @@ class AudioEngineController {
 
   private setEngineState(patch: Partial<EngineSnapshot>): void {
     this.engineState = { ...this.engineState, ...patch };
+    if (this.activeBackend === 'native' && this.engineState.status === 'playing') {
+      this.startNativeProgressPoll();
+    } else {
+      this.stopNativeProgressPoll();
+    }
     this.emitEngine();
   }
 
-  private setProgressState(currentTime: number, duration?: number): void {
+  private setProgressState(currentTime: number, duration?: number, force = false): void {
+    if (!Number.isFinite(currentTime)) return;
+    const safeCurrent = Math.max(0, currentTime);
     const nextDuration =
       typeof duration === 'number' && Number.isFinite(duration) && duration > 0
         ? duration
         : this.progressState.duration;
     if (
-      Math.abs(currentTime - this.progressState.currentTime) < 0.04 &&
+      !force &&
+      Math.abs(safeCurrent - this.progressState.currentTime) < 0.04 &&
       nextDuration === this.progressState.duration
     ) {
       return;
     }
     this.progressState = {
-      currentTime: Math.max(0, currentTime),
+      currentTime: safeCurrent,
       duration: nextDuration,
     };
     this.emitProgress();
+  }
+
+  private startNativeProgressPoll(): void {
+    if (this.nativePollTimer !== null) return;
+    const bridge = typeof window !== 'undefined' ? window.voidAudio : undefined;
+    if (!bridge || (!bridge.getState && !bridge.getPosition)) return;
+
+    this.nativePollTimer = setInterval(() => {
+      if (this.activeBackend !== 'native' || this.engineState.status !== 'playing') {
+        this.stopNativeProgressPoll();
+        return;
+      }
+      // Only poll as a lightweight fallback when native onProgress events aren't arriving
+      if (Date.now() - this.lastNativeProgressAt < NATIVE_PROGRESS_STALE_MS) {
+        return;
+      }
+      if (this.nativePollInFlight) return;
+      this.nativePollInFlight = true;
+
+      void (async () => {
+        try {
+          if (bridge.getState) {
+            const snap = await bridge.getState();
+            if (this.activeBackend !== 'native') return;
+            const { currentTime, duration, bufferRatio } = extractProgressMetrics(snap);
+            if (currentTime !== undefined) {
+              this.setProgressState(currentTime, duration);
+            } else if (duration !== undefined && duration > 0) {
+              this.setProgressState(this.progressState.currentTime, duration);
+            }
+            if (bufferRatio !== undefined) {
+              const clamped = Math.max(0, Math.min(1, bufferRatio));
+              if (Math.abs(clamped - this.engineState.bufferRatio) >= 0.02) {
+                this.setEngineState({ bufferRatio: clamped });
+              }
+            }
+            const nextStatus = normalizePlaybackStatus(snap?.status ?? snap?.state);
+            if (nextStatus && nextStatus !== this.engineState.status && nextStatus !== 'idle') {
+              this.setEngineState({ status: nextStatus });
+            }
+          } else if (bridge.getPosition) {
+            const pos = await bridge.getPosition();
+            if (this.activeBackend !== 'native') return;
+            if (typeof pos === 'number' && Number.isFinite(pos)) {
+              this.setProgressState(pos);
+            }
+          }
+        } catch {
+          // Ignore transient bridge polling errors
+        } finally {
+          this.nativePollInFlight = false;
+        }
+      })();
+    }, NATIVE_POLL_INTERVAL_MS);
+  }
+
+  private stopNativeProgressPoll(): void {
+    if (this.nativePollTimer !== null) {
+      clearInterval(this.nativePollTimer);
+      this.nativePollTimer = null;
+    }
+    this.nativePollInFlight = false;
   }
 
   private bindNativeBridge(): void {
@@ -164,23 +299,71 @@ class AudioEngineController {
     addUnsub(
       bridge.onStateChange?.((evt) => {
         if (this.activeBackend !== 'native') return;
-        this.setEngineState({
-          status: evt.status,
-          liveCodec: evt.codec ?? this.engineState.liveCodec,
-          liveSampleRate: evt.sampleRate ?? this.engineState.liveSampleRate,
-          liveBitDepth: evt.bitDepth ?? this.engineState.liveBitDepth,
-          liveAtmosObjects: evt.atmosObjects ?? this.engineState.liveAtmosObjects,
-          bitPerfectActive: evt.bitPerfectActive ?? this.engineState.bitPerfectActive,
-          dopActive: evt.dopActive ?? this.engineState.dopActive,
-          errorMessage: evt.status === 'error' ? this.engineState.errorMessage : null,
-        });
+        const normalizedStatus = normalizePlaybackStatus(
+          typeof evt === 'string' ? evt : (evt?.status ?? evt?.state)
+        );
+
+        const patch: Partial<EngineSnapshot> = {};
+        if (normalizedStatus) {
+          patch.status = normalizedStatus;
+          if (normalizedStatus !== 'error') {
+            patch.errorMessage = null;
+          }
+        }
+
+        if (evt && typeof evt === 'object') {
+          const codec = evt.codec ?? evt.codecBadge;
+          if (codec) patch.liveCodec = codec;
+          if (typeof evt.sampleRate === 'number' && evt.sampleRate > 0) {
+            patch.liveSampleRate = evt.sampleRate;
+          }
+          if (typeof evt.bitDepth === 'number' && evt.bitDepth > 0) {
+            patch.liveBitDepth = evt.bitDepth;
+          }
+          const atmosObjects = evt.atmosObjects ?? evt.atmosObjectCount;
+          if (typeof atmosObjects === 'number') {
+            patch.liveAtmosObjects = atmosObjects;
+          }
+          const bitPerfectActive = evt.bitPerfectActive ?? evt.bitPerfect;
+          if (typeof bitPerfectActive === 'boolean') {
+            patch.bitPerfectActive = bitPerfectActive;
+          }
+          const dopActive = evt.dopActive ?? evt.isDop;
+          if (typeof dopActive === 'boolean') {
+            patch.dopActive = dopActive;
+          }
+
+          const { currentTime, duration } = extractProgressMetrics(evt);
+          if (currentTime !== undefined) {
+            this.lastNativeProgressAt = Date.now();
+            this.setProgressState(currentTime, duration);
+          } else if (duration !== undefined && duration > 0) {
+            this.setProgressState(this.progressState.currentTime, duration);
+          }
+        }
+
+        if (Object.keys(patch).length > 0) {
+          this.setEngineState(patch);
+        }
       })
     );
 
     addUnsub(
       bridge.onProgress?.((evt) => {
         if (this.activeBackend !== 'native') return;
-        this.setProgressState(evt.currentTime, evt.duration);
+        this.lastNativeProgressAt = Date.now();
+        const { currentTime, duration, bufferRatio } = extractProgressMetrics(evt);
+        if (currentTime !== undefined) {
+          this.setProgressState(currentTime, duration);
+        } else if (duration !== undefined && duration > 0) {
+          this.setProgressState(this.progressState.currentTime, duration);
+        }
+        if (bufferRatio !== undefined) {
+          const clamped = Math.max(0, Math.min(1, bufferRatio));
+          if (Math.abs(clamped - this.engineState.bufferRatio) >= 0.02) {
+            this.setEngineState({ bufferRatio: clamped });
+          }
+        }
       })
     );
 
@@ -197,7 +380,7 @@ class AudioEngineController {
         if (this.activeBackend !== 'native') return;
         this.setEngineState({
           status: 'error',
-          errorMessage: evt.message || 'Native audio engine error',
+          errorMessage: evt?.message || 'Native audio engine error',
         });
       })
     );
@@ -205,9 +388,19 @@ class AudioEngineController {
     addUnsub(
       bridge.onBufferUpdate?.((evt) => {
         if (this.activeBackend !== 'native') return;
-        const clamped = Math.max(0, Math.min(1, evt.bufferRatio));
-        if (Math.abs(clamped - this.engineState.bufferRatio) >= 0.02) {
-          this.setEngineState({ bufferRatio: clamped });
+        let ratio = finiteNumber(evt?.bufferRatio);
+        if (ratio === undefined) {
+          const buffered = finiteNumber(evt?.bufferedBytes);
+          const total = finiteNumber(evt?.totalBytes);
+          if (buffered !== undefined && total !== undefined && total > 0) {
+            ratio = buffered / total;
+          }
+        }
+        if (ratio !== undefined) {
+          const clamped = Math.max(0, Math.min(1, ratio));
+          if (Math.abs(clamped - this.engineState.bufferRatio) >= 0.02) {
+            this.setEngineState({ bufferRatio: clamped });
+          }
         }
       })
     );
@@ -227,10 +420,14 @@ class AudioEngineController {
       if (bridge.setEq) {
         await bridge.setEq(dsp.eqBands);
       }
-      if (bridge.setLoudnessNormalization) {
+      if (bridge.setLoudnessNorm) {
+        await bridge.setLoudnessNorm(dsp.loudnessNormalization, -14);
+      } else if (bridge.setLoudnessNormalization) {
         await bridge.setLoudnessNormalization(dsp.loudnessNormalization, -14);
       }
-      if (bridge.setTruePeakLimiter) {
+      if (bridge.setLimiter) {
+        await bridge.setLimiter(dsp.truePeakLimiter, -1.0);
+      } else if (bridge.setTruePeakLimiter) {
         await bridge.setTruePeakLimiter(dsp.truePeakLimiter, -1.0);
       }
       if (bridge.setBitPerfect) {
@@ -324,6 +521,7 @@ class AudioEngineController {
 
   async playTrack(track: Track): Promise<void> {
     this.activeTrack = track;
+    this.lastNativeProgressAt = 0;
     this.progressState = { currentTime: 0, duration: track.duration || 0 };
     this.emitProgress();
 
@@ -445,19 +643,33 @@ class AudioEngineController {
   }
 
   async pause(): Promise<void> {
+    // Update UI state optimistically so Pause responds instantaneously
+    this.setEngineState({ status: 'paused' });
     if (this.activeBackend === 'native' && window.voidAudio) {
-      await window.voidAudio.pause();
-      this.setEngineState({ status: 'paused' });
+      try {
+        await window.voidAudio.pause();
+      } catch (err) {
+        this.setEngineState({
+          status: 'error',
+          errorMessage: err instanceof Error ? err.message : 'Failed to pause native playback',
+        });
+      }
       return;
     }
     this.htmlAudio?.pause();
-    this.setEngineState({ status: 'paused' });
   }
 
   async resume(): Promise<void> {
     if (this.activeBackend === 'native' && window.voidAudio) {
-      await window.voidAudio.resume();
       this.setEngineState({ status: 'playing', errorMessage: null });
+      try {
+        await window.voidAudio.resume();
+      } catch (err) {
+        this.setEngineState({
+          status: 'error',
+          errorMessage: err instanceof Error ? err.message : 'Failed to resume native playback',
+        });
+      }
       return;
     }
     const audio = this.ensureHtmlAudio();
@@ -481,17 +693,23 @@ class AudioEngineController {
   }
 
   async togglePlayPause(): Promise<void> {
+    const normalized = normalizePlaybackStatus(this.engineState.status);
     const isActuallyPlaying =
-      this.engineState.status === 'playing' ||
+      normalized === 'playing' ||
       (this.activeBackend === 'html' &&
-        Boolean(this.htmlAudio && !this.htmlAudio.paused && !this.htmlAudio.ended && this.htmlAudio.src));
+        Boolean(
+          this.htmlAudio && !this.htmlAudio.paused && !this.htmlAudio.ended && this.htmlAudio.src
+        ));
 
     if (isActuallyPlaying) {
       await this.pause();
       return;
     }
 
-    if (this.engineState.status === 'error' && this.activeTrack) {
+    if (
+      (normalized === 'error' || normalized === 'stopped' || normalized === 'idle') &&
+      this.activeTrack
+    ) {
       await this.playTrack(this.activeTrack);
       return;
     }
@@ -500,21 +718,33 @@ class AudioEngineController {
   }
 
   async stop(): Promise<void> {
+    this.setEngineState({ status: 'stopped' });
     if (this.activeBackend === 'native' && window.voidAudio) {
-      await window.voidAudio.stop();
+      try {
+        await window.voidAudio.stop();
+      } catch {
+        // Ignore stop errors
+      }
     } else if (this.htmlAudio) {
       this.htmlAudio.pause();
       this.htmlAudio.currentTime = 0;
     }
-    this.setProgressState(0, this.progressState.duration);
-    this.setEngineState({ status: 'stopped' });
+    this.setProgressState(0, this.progressState.duration, true);
   }
 
   async seek(seconds: number): Promise<void> {
-    const clamped = Math.max(0, Math.min(seconds, this.progressState.duration || seconds));
-    this.setProgressState(clamped, this.progressState.duration);
+    if (!Number.isFinite(seconds)) return;
+    const duration = this.progressState.duration;
+    const clamped = duration > 0 ? Math.max(0, Math.min(seconds, duration)) : Math.max(0, seconds);
+    this.lastNativeProgressAt = Date.now();
+    this.setProgressState(clamped, duration, true);
+
     if (this.activeBackend === 'native' && window.voidAudio) {
-      await window.voidAudio.seek(clamped);
+      try {
+        await window.voidAudio.seek(clamped);
+      } catch {
+        // Ignore transient seek errors
+      }
       return;
     }
     if (this.htmlAudio && Number.isFinite(clamped)) {
@@ -578,14 +808,18 @@ class AudioEngineController {
 
   async setLoudnessNormalization(enabled: boolean): Promise<void> {
     this.updateDsp({ loudnessNormalization: enabled });
-    if (window.voidAudio?.setLoudnessNormalization) {
+    if (window.voidAudio?.setLoudnessNorm) {
+      await window.voidAudio.setLoudnessNorm(enabled, -14);
+    } else if (window.voidAudio?.setLoudnessNormalization) {
       await window.voidAudio.setLoudnessNormalization(enabled, -14);
     }
   }
 
   async setTruePeakLimiter(enabled: boolean): Promise<void> {
     this.updateDsp({ truePeakLimiter: enabled });
-    if (window.voidAudio?.setTruePeakLimiter) {
+    if (window.voidAudio?.setLimiter) {
+      await window.voidAudio.setLimiter(enabled, -1.0);
+    } else if (window.voidAudio?.setTruePeakLimiter) {
       await window.voidAudio.setTruePeakLimiter(enabled, -1.0);
     }
   }
@@ -625,6 +859,7 @@ class AudioEngineController {
   }
 
   dispose(): void {
+    this.stopNativeProgressPoll();
     for (const unsub of this.nativeUnsubs) unsub();
     this.nativeUnsubs = [];
   }
