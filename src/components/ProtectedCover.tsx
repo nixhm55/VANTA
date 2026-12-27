@@ -75,11 +75,14 @@ export function ProtectedCover({
       onDragStart={stopInteraction}
     >
       {!hasAnyImage ? (
-        <div className="w-full h-full flex items-center justify-center text-[var(--fg-subtle)]">
+        <div
+          key={`empty-${trackId}`}
+          className="w-full h-full flex items-center justify-center text-[var(--fg-subtle)] vanta-cover-fade"
+        >
           <Disc3 className="w-2/5 h-2/5 stroke-[1.25]" />
         </div>
       ) : (
-        <>
+        <div key={trackId} className="absolute inset-0 vanta-cover-fade">
           {immediateSrc && (
             <img
               src={immediateSrc}
@@ -102,7 +105,7 @@ export function ProtectedCover({
               }`}
             />
           )}
-        </>
+        </div>
       )}
 
       {/* Transparent pointer-shield layer preventing direct save/drag/callout */}

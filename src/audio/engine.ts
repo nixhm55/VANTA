@@ -2,6 +2,7 @@ import type { DspSettings, EngineSnapshot, ProgressSnapshot, Track } from '../ty
 import type {
   VoidAtmosEngine,
   VoidAtmosMode,
+  VoidAtmosProfile,
   VoidEqBand,
   VoidPlaybackStatus,
   VoidProgressEvent,
@@ -25,6 +26,7 @@ export const DEFAULT_EQ_BANDS: VoidEqBand[] = [
 
 const DSP_STORAGE_KEY = 'vanta.dsp.v1';
 const ATMOS_ENGINE_STORAGE_KEY = 'vanta.atmosEngine';
+const ATMOS_PROFILE_STORAGE_KEY = 'vanta.atmosProfile';
 
 function normalizeAtmosEngine(raw: unknown): VoidAtmosEngine | null {
   if (typeof raw !== 'string') return null;
@@ -34,17 +36,42 @@ function normalizeAtmosEngine(raw: unknown): VoidAtmosEngine | null {
   return null;
 }
 
-function loadSavedAtmosEngine(): VoidAtmosEngine {
+function normalizeAtmosProfile(raw: unknown): VoidAtmosProfile | null {
+  if (typeof raw !== 'string') return null;
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'intimate' || lower === 'studio' || lower === 'cinema') {
+    return lower;
+  }
+  return null;
+}
+
+function loadSavedAtmosEngine(): VoidAtmosEngine | null {
   try {
-    return normalizeAtmosEngine(localStorage.getItem(ATMOS_ENGINE_STORAGE_KEY)) ?? 'vanta';
+    return normalizeAtmosEngine(localStorage.getItem(ATMOS_ENGINE_STORAGE_KEY));
   } catch {
-    return 'vanta';
+    return null;
   }
 }
 
 function persistAtmosEngine(engine: VoidAtmosEngine): void {
   try {
     localStorage.setItem(ATMOS_ENGINE_STORAGE_KEY, engine);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function loadSavedAtmosProfile(): VoidAtmosProfile | null {
+  try {
+    return normalizeAtmosProfile(localStorage.getItem(ATMOS_PROFILE_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+function persistAtmosProfile(profile: VoidAtmosProfile): void {
+  try {
+    localStorage.setItem(ATMOS_PROFILE_STORAGE_KEY, profile);
   } catch {
     // Ignore storage quota errors
   }
@@ -178,26 +205,41 @@ class AudioEngineController {
   private activeBackend: 'native' | 'html' = 'html';
   private lastVolumeBeforeMute = 0.85;
   private lastNativeProgressAt = 0;
+  private seekLockUntil = 0;
+  private seekLockTarget: number | null = null;
+  private activeSwitchId = 0;
+  private activeTrackSourcePath: string | null = null;
+  private activeTrackGeneration: number | null = null;
+  private trackSwitchLockUntil = 0;
+  private lastPreloadedPath: string | null = null;
   private nativePollTimer: ReturnType<typeof setInterval> | null = null;
   private nativePollInFlight = false;
 
   private engineState: EngineSnapshot;
-  private progressState: ProgressSnapshot = { currentTime: 0, duration: 0 };
+  private progressState: ProgressSnapshot = {
+    currentTime: 0,
+    duration: 0,
+    switchId: 0,
+    updatedAt: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+  };
 
   constructor() {
     const native = typeof window !== 'undefined' ? window.voidAudio : undefined;
     const savedDsp = loadSavedDsp();
     const savedAtmosEngine = loadSavedAtmosEngine();
+    const savedAtmosProfile = loadSavedAtmosProfile();
 
     this.activeBackend = native ? 'native' : 'html';
     this.engineState = {
       mode: native ? 'native' : 'browser',
       atmosSupported: Boolean(native?.atmosSupported),
       nativeAtmosSupported: false,
-      atmosEngine: savedAtmosEngine,
+      atmosEngine: savedAtmosEngine ?? 'vanta',
       activeAtmosEngine: null,
+      atmosProfile: savedAtmosProfile ?? 'studio',
       status: 'idle',
       activeTrackId: null,
+      activeSwitchId: 0,
       volume: 0.85,
       muted: false,
       bufferRatio: 0,
@@ -235,6 +277,64 @@ class AudioEngineController {
     this.emitEngine();
   }
 
+  private shouldIgnorePreSeekTick(incomingTime: number): boolean {
+    if (this.seekLockTarget === null || Date.now() >= this.seekLockUntil) {
+      this.seekLockUntil = 0;
+      this.seekLockTarget = null;
+      return false;
+    }
+    // Engine has caught up to the seek target — release optimistic lock early
+    if (Math.abs(incomingTime - this.seekLockTarget) <= 1.5) {
+      this.seekLockUntil = 0;
+      this.seekLockTarget = null;
+      return false;
+    }
+    return true;
+  }
+
+  private isStaleTrackEvent(
+    evt: VoidStateChangeEvent | VoidProgressEvent | null | undefined,
+    incomingTime?: number
+  ): boolean {
+    if (!evt || typeof evt !== 'object') return false;
+
+    const rawPath = evt.trackPath ?? evt.source;
+    const evtPath =
+      typeof rawPath === 'string' && rawPath.trim() ? normalizeLocalPath(rawPath) : null;
+    const evtGen =
+      typeof evt.trackGeneration === 'number' && Number.isFinite(evt.trackGeneration)
+        ? evt.trackGeneration
+        : null;
+
+    if (this.activeTrackSourcePath && evtPath && evtPath !== this.activeTrackSourcePath) {
+      return true;
+    }
+
+    if (evtGen !== null) {
+      if (this.activeTrackGeneration !== null && evtGen < this.activeTrackGeneration) {
+        return true;
+      }
+      if (this.activeTrackGeneration === null || evtGen > this.activeTrackGeneration) {
+        this.activeTrackGeneration = evtGen;
+        this.trackSwitchLockUntil = 0;
+      }
+    } else if (evtPath && this.activeTrackSourcePath && evtPath === this.activeTrackSourcePath) {
+      this.trackSwitchLockUntil = 0;
+    }
+
+    // Immediately after switching tracks, reject any stale pre-switch tick carrying an old mid-track timestamp
+    if (Date.now() < this.trackSwitchLockUntil && typeof incomingTime === 'number') {
+      if (incomingTime > 2.0) {
+        return true;
+      }
+      if (incomingTime <= 1.5) {
+        this.trackSwitchLockUntil = 0;
+      }
+    }
+
+    return false;
+  }
+
   private setProgressState(currentTime: number, duration?: number, force = false): void {
     if (!Number.isFinite(currentTime)) return;
     const safeCurrent = Math.max(0, currentTime);
@@ -245,13 +345,16 @@ class AudioEngineController {
     if (
       !force &&
       Math.abs(safeCurrent - this.progressState.currentTime) < 0.04 &&
-      nextDuration === this.progressState.duration
+      nextDuration === this.progressState.duration &&
+      this.progressState.switchId === this.activeSwitchId
     ) {
       return;
     }
     this.progressState = {
       currentTime: safeCurrent,
       duration: nextDuration,
+      switchId: this.activeSwitchId,
+      updatedAt: typeof performance !== 'undefined' ? performance.now() : Date.now(),
     };
     this.emitProgress();
   }
@@ -280,16 +383,24 @@ class AudioEngineController {
         patch.activeAtmosEngine = active;
       }
     }
+    const atmosProfile = normalizeAtmosProfile(evt.atmosProfile);
+    if (atmosProfile) {
+      patch.atmosProfile = atmosProfile;
+    }
 
     return patch;
   }
 
-  private async refreshNativeState(): Promise<void> {
+  private async refreshNativeState(expectedSwitchId?: number): Promise<void> {
     const bridge = typeof window !== 'undefined' ? window.voidAudio : undefined;
     if (!bridge?.getState) return;
+    const switchAtCall = expectedSwitchId ?? this.activeSwitchId;
     try {
       const snap = await bridge.getState();
       if (!snap || typeof snap !== 'object') return;
+      if (switchAtCall !== this.activeSwitchId) return;
+      if (this.isStaleTrackEvent(snap)) return;
+
       const patch = this.extractAtmosEnginePatch(snap);
       const codec = snap.codec ?? snap.codecBadge;
       if (codec) patch.liveCodec = codec;
@@ -302,6 +413,18 @@ class AudioEngineController {
       const atmosObjects = snap.atmosObjects ?? snap.atmosObjectCount;
       if (typeof atmosObjects === 'number') {
         patch.liveAtmosObjects = atmosObjects;
+      }
+      const snapError =
+        typeof snap.error === 'string' && snap.error.trim()
+          ? snap.error.trim()
+          : typeof snap.errorMessage === 'string' && snap.errorMessage.trim()
+            ? snap.errorMessage.trim()
+            : null;
+      if (snapError) {
+        patch.status = 'error';
+        patch.errorMessage = snapError;
+      } else if (snap.loading === true) {
+        patch.status = 'loading';
       }
       if (Object.keys(patch).length > 0) {
         this.setEngineState(patch);
@@ -327,14 +450,16 @@ class AudioEngineController {
       }
       if (this.nativePollInFlight) return;
       this.nativePollInFlight = true;
+      const switchAtCall = this.activeSwitchId;
 
       void (async () => {
         try {
           if (bridge.getState) {
             const snap = await bridge.getState();
-            if (this.activeBackend !== 'native') return;
+            if (this.activeBackend !== 'native' || switchAtCall !== this.activeSwitchId) return;
             const { currentTime, duration, bufferRatio } = extractProgressMetrics(snap);
-            if (currentTime !== undefined) {
+            if (this.isStaleTrackEvent(snap, currentTime)) return;
+            if (currentTime !== undefined && !this.shouldIgnorePreSeekTick(currentTime)) {
               this.setProgressState(currentTime, duration);
             } else if (duration !== undefined && duration > 0) {
               this.setProgressState(this.progressState.currentTime, duration);
@@ -346,9 +471,22 @@ class AudioEngineController {
                 patch.bufferRatio = clamped;
               }
             }
-            const nextStatus = normalizePlaybackStatus(snap?.status ?? snap?.state);
-            if (nextStatus && nextStatus !== this.engineState.status && nextStatus !== 'idle') {
-              patch.status = nextStatus;
+            const snapError =
+              typeof snap?.error === 'string' && snap.error.trim()
+                ? snap.error.trim()
+                : typeof snap?.errorMessage === 'string' && snap.errorMessage.trim()
+                  ? snap.errorMessage.trim()
+                  : null;
+            if (snapError) {
+              patch.status = 'error';
+              patch.errorMessage = snapError;
+            } else if (snap?.loading === true) {
+              patch.status = 'loading';
+            } else {
+              const nextStatus = normalizePlaybackStatus(snap?.status ?? snap?.state);
+              if (nextStatus && nextStatus !== this.engineState.status && nextStatus !== 'idle') {
+                patch.status = nextStatus;
+              }
             }
             const hasChanges = Object.entries(patch).some(
               ([k, v]) => this.engineState[k as keyof EngineSnapshot] !== v
@@ -358,8 +496,13 @@ class AudioEngineController {
             }
           } else if (bridge.getPosition) {
             const pos = await bridge.getPosition();
-            if (this.activeBackend !== 'native') return;
-            if (typeof pos === 'number' && Number.isFinite(pos)) {
+            if (this.activeBackend !== 'native' || switchAtCall !== this.activeSwitchId) return;
+            if (
+              typeof pos === 'number' &&
+              Number.isFinite(pos) &&
+              !(Date.now() < this.trackSwitchLockUntil && pos > 2.0) &&
+              !this.shouldIgnorePreSeekTick(pos)
+            ) {
               this.setProgressState(pos);
             }
           }
@@ -391,45 +534,65 @@ class AudioEngineController {
     addUnsub(
       bridge.onStateChange?.((evt) => {
         if (this.activeBackend !== 'native') return;
+        const evtObj = evt && typeof evt === 'object' ? evt : null;
+        const { currentTime, duration } = extractProgressMetrics(evtObj);
+        if (evtObj && this.isStaleTrackEvent(evtObj, currentTime)) return;
+
         const normalizedStatus = normalizePlaybackStatus(
           typeof evt === 'string' ? evt : (evt?.status ?? evt?.state)
         );
 
         const patch: Partial<EngineSnapshot> =
-          evt && typeof evt === 'object' ? this.extractAtmosEnginePatch(evt) : {};
-        if (normalizedStatus) {
+          evtObj ? this.extractAtmosEnginePatch(evtObj) : {};
+        const evtError =
+          evtObj && typeof evtObj.error === 'string' && evtObj.error.trim()
+            ? evtObj.error.trim()
+            : evtObj && typeof evtObj.errorMessage === 'string' && evtObj.errorMessage.trim()
+              ? evtObj.errorMessage.trim()
+              : null;
+
+        if (evtError) {
+          patch.status = 'error';
+          patch.errorMessage = evtError;
+        } else if (evtObj?.loading === true && normalizedStatus !== 'playing') {
+          patch.status = 'loading';
+          patch.errorMessage = null;
+        } else if (normalizedStatus) {
           patch.status = normalizedStatus;
           if (normalizedStatus !== 'error') {
             patch.errorMessage = null;
           }
         }
 
-        if (evt && typeof evt === 'object') {
-          const codec = evt.codec ?? evt.codecBadge;
+        if (evtObj) {
+          const codec = evtObj.codec ?? evtObj.codecBadge;
           if (codec) patch.liveCodec = codec;
-          if (typeof evt.sampleRate === 'number' && evt.sampleRate > 0) {
-            patch.liveSampleRate = evt.sampleRate;
+          if (typeof evtObj.sampleRate === 'number' && evtObj.sampleRate > 0) {
+            patch.liveSampleRate = evtObj.sampleRate;
           }
-          if (typeof evt.bitDepth === 'number' && evt.bitDepth > 0) {
-            patch.liveBitDepth = evt.bitDepth;
+          if (typeof evtObj.bitDepth === 'number' && evtObj.bitDepth > 0) {
+            patch.liveBitDepth = evtObj.bitDepth;
           }
-          const atmosObjects = evt.atmosObjects ?? evt.atmosObjectCount;
+          const atmosObjects = evtObj.atmosObjects ?? evtObj.atmosObjectCount;
           if (typeof atmosObjects === 'number') {
             patch.liveAtmosObjects = atmosObjects;
           }
-          const bitPerfectActive = evt.bitPerfectActive ?? evt.bitPerfect;
+          const bitPerfectActive = evtObj.bitPerfectActive ?? evtObj.bitPerfect;
           if (typeof bitPerfectActive === 'boolean') {
             patch.bitPerfectActive = bitPerfectActive;
           }
-          const dopActive = evt.dopActive ?? evt.isDop;
+          const dopActive = evtObj.dopActive ?? evtObj.isDop;
           if (typeof dopActive === 'boolean') {
             patch.dopActive = dopActive;
           }
 
-          const { currentTime, duration } = extractProgressMetrics(evt);
           if (currentTime !== undefined) {
             this.lastNativeProgressAt = Date.now();
-            this.setProgressState(currentTime, duration);
+            if (!this.shouldIgnorePreSeekTick(currentTime)) {
+              this.setProgressState(currentTime, duration);
+            } else if (duration !== undefined && duration > 0) {
+              this.setProgressState(this.progressState.currentTime, duration);
+            }
           } else if (duration !== undefined && duration > 0) {
             this.setProgressState(this.progressState.currentTime, duration);
           }
@@ -444,10 +607,15 @@ class AudioEngineController {
     addUnsub(
       bridge.onProgress?.((evt) => {
         if (this.activeBackend !== 'native') return;
-        this.lastNativeProgressAt = Date.now();
         const { currentTime, duration, bufferRatio } = extractProgressMetrics(evt);
+        if (this.isStaleTrackEvent(evt, currentTime)) return;
+        this.lastNativeProgressAt = Date.now();
         if (currentTime !== undefined) {
-          this.setProgressState(currentTime, duration);
+          if (!this.shouldIgnorePreSeekTick(currentTime)) {
+            this.setProgressState(currentTime, duration);
+          } else if (duration !== undefined && duration > 0) {
+            this.setProgressState(this.progressState.currentTime, duration);
+          }
         } else if (duration !== undefined && duration > 0) {
           this.setProgressState(this.progressState.currentTime, duration);
         }
@@ -514,15 +682,39 @@ class AudioEngineController {
         const patch = this.extractAtmosEnginePatch(snap);
         patch.nativeAtmosSupported = nativeAtmosSupported;
 
-        // Keep the user's saved choice as authoritative when nativeAtmosSupported is true
-        const savedChoice = loadSavedAtmosEngine();
+        // Respect the engine's initial default ("native" when supported) unless the user explicitly saved a choice
+        const explicitSavedEngine = loadSavedAtmosEngine();
+        let needsRefresh = false;
         if (nativeAtmosSupported) {
-          patch.atmosEngine = savedChoice;
+          if (explicitSavedEngine !== null) {
+            patch.atmosEngine = explicitSavedEngine;
+          } else {
+            patch.atmosEngine = normalizeAtmosEngine(snap?.atmosEngine) ?? 'native';
+          }
+        } else {
+          patch.atmosEngine = 'vanta';
         }
+
+        // Restore explicit Spatial Immersion BRIR profile if saved; otherwise adopt engine default
+        const explicitSavedProfile = loadSavedAtmosProfile();
+        if (explicitSavedProfile !== null) {
+          patch.atmosProfile = explicitSavedProfile;
+        } else {
+          patch.atmosProfile = normalizeAtmosProfile(snap?.atmosProfile) ?? 'studio';
+        }
+
         this.setEngineState(patch);
 
-        if (nativeAtmosSupported && bridge.setAtmosEngine) {
-          await bridge.setAtmosEngine(savedChoice);
+        if (nativeAtmosSupported && explicitSavedEngine !== null && bridge.setAtmosEngine) {
+          await bridge.setAtmosEngine(explicitSavedEngine);
+          needsRefresh = true;
+        }
+        if (explicitSavedProfile !== null && bridge.setAtmosProfile) {
+          await bridge.setAtmosProfile(explicitSavedProfile);
+          needsRefresh = true;
+        }
+        if (needsRefresh) {
+          await this.refreshNativeState();
         }
       }
 
@@ -633,14 +825,32 @@ class AudioEngineController {
   getProgressSnapshot = (): ProgressSnapshot => this.progressState;
 
   async playTrack(track: Track): Promise<void> {
+    // Increment switch generation and synchronously snap progress to 0:00 before any async work
+    const mySwitchId = ++this.activeSwitchId;
     this.activeTrack = track;
+    this.activeTrackSourcePath =
+      track.source.kind === 'native-path'
+        ? normalizeLocalPath(track.source.path)
+        : track.source.kind === 'remote-r2'
+          ? track.source.url
+          : null;
     this.lastNativeProgressAt = 0;
-    this.progressState = { currentTime: 0, duration: track.duration || 0 };
+    this.seekLockUntil = 0;
+    this.seekLockTarget = null;
+    this.trackSwitchLockUntil = Date.now() + 900;
+
+    this.progressState = {
+      currentTime: 0,
+      duration: track.duration || 0,
+      switchId: mySwitchId,
+      updatedAt: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+    };
     this.emitProgress();
 
     const isAtmosTrack = track.tier === 'atmos' || Boolean(track.isAtmos);
     this.setEngineState({
       activeTrackId: track.id,
+      activeSwitchId: mySwitchId,
       status: 'loading',
       errorMessage: null,
       bufferRatio: 0,
@@ -665,6 +875,7 @@ class AudioEngineController {
           : track.source.url;
 
       if (track.source.kind === 'native-path' && !isAbsoluteOsPath(sourceStr)) {
+        if (mySwitchId !== this.activeSwitchId) return;
         this.setEngineState({
           status: 'error',
           errorMessage:
@@ -678,12 +889,16 @@ class AudioEngineController {
 
       try {
         await bridge.play({ source: sourceStr });
+        if (mySwitchId !== this.activeSwitchId) return;
         this.setEngineState({ status: 'playing', errorMessage: null });
-        void this.refreshNativeState();
+        void this.refreshNativeState(mySwitchId);
       } catch (err) {
+        if (mySwitchId !== this.activeSwitchId) return;
+        const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : 'Failed to start native playback';
+        console.error('[VANTA] window.voidAudio.play failed:', sourceStr, err);
         this.setEngineState({
           status: 'error',
-          errorMessage: err instanceof Error ? err.message : 'Failed to start native playback',
+          errorMessage: msg,
         });
       }
       return;
@@ -852,28 +1067,60 @@ class AudioEngineController {
     this.setProgressState(0, this.progressState.duration, true);
   }
 
-  async seek(seconds: number): Promise<void> {
+  async seek(seconds: number, durationHint?: number): Promise<void> {
     if (!Number.isFinite(seconds)) return;
-    const duration = this.progressState.duration;
-    const clamped = duration > 0 ? Math.max(0, Math.min(seconds, duration)) : Math.max(0, seconds);
+    const effectiveDuration =
+      this.progressState.duration > 0
+        ? this.progressState.duration
+        : typeof durationHint === 'number' && Number.isFinite(durationHint) && durationHint > 0
+          ? durationHint
+          : 0;
+    const targetSec =
+      effectiveDuration > 0
+        ? Math.max(0, Math.min(seconds, effectiveDuration))
+        : Math.max(0, seconds);
+
+    // Hold a 550 ms optimistic lock so stale pre-seek engine ticks don't snap the slider back
+    this.seekLockUntil = Date.now() + 550;
+    this.seekLockTarget = targetSec;
+    this.trackSwitchLockUntil = 0;
     this.lastNativeProgressAt = Date.now();
-    this.setProgressState(clamped, duration, true);
+    this.setProgressState(targetSec, effectiveDuration || this.progressState.duration, true);
 
     if (this.activeBackend === 'native' && window.voidAudio) {
       try {
-        await window.voidAudio.seek(clamped);
-      } catch {
-        // Ignore transient seek errors
+        await window.voidAudio.seek(targetSec);
+      } catch (err) {
+        console.error('[VANTA] window.voidAudio.seek failed:', targetSec, err);
       }
       return;
     }
-    if (this.htmlAudio && Number.isFinite(clamped)) {
-      this.htmlAudio.currentTime = clamped;
+    if (this.htmlAudio && Number.isFinite(targetSec)) {
+      this.htmlAudio.currentTime = targetSec;
+    }
+  }
+
+  preloadTrack(track: Track | null | undefined): void {
+    if (!track || track.source.kind !== 'native-path') return;
+    const path = normalizeLocalPath(track.source.path);
+    if (!isAbsoluteOsPath(path) || path === this.lastPreloadedPath) return;
+    const preloader = window.voidAudio?.preloadTrack;
+    if (typeof preloader !== 'function') return;
+    this.lastPreloadedPath = path;
+    try {
+      const result = preloader(path);
+      if (result && typeof (result as Promise<void>).catch === 'function') {
+        void (result as Promise<void>).catch(() => {
+          // Silent prefetch failure
+        });
+      }
+    } catch {
+      // Silent prefetch failure
     }
   }
 
   async setVolume(volume: number): Promise<void> {
-    const clamped = Math.max(0, Math.min(1, volume));
+    const clamped = Math.max(0, Math.min(1, Math.round(volume * 100) / 100));
     if (clamped > 0) this.lastVolumeBeforeMute = clamped;
     this.setEngineState({ volume: clamped, muted: clamped === 0 });
     if (window.voidAudio) {
@@ -882,6 +1129,13 @@ class AudioEngineController {
     if (this.htmlAudio) {
       this.htmlAudio.volume = clamped;
     }
+  }
+
+  adjustVolumeBy(delta: number): number {
+    const base = this.engineState.muted ? 0 : this.engineState.volume;
+    const next = Math.max(0, Math.min(1, Math.round((base + delta) * 100) / 100));
+    void this.setVolume(next);
+    return Math.round(next * 100);
   }
 
   async toggleMute(): Promise<void> {
@@ -916,6 +1170,20 @@ class AudioEngineController {
         await this.refreshNativeState();
       } catch (err) {
         console.error('[VANTA] window.voidAudio.setAtmosEngine failed:', err);
+      }
+    }
+  }
+
+  async setAtmosProfile(profile: VoidAtmosProfile): Promise<void> {
+    persistAtmosProfile(profile);
+    this.setEngineState({ atmosProfile: profile });
+
+    if (window.voidAudio?.setAtmosProfile) {
+      try {
+        await window.voidAudio.setAtmosProfile(profile);
+        await this.refreshNativeState();
+      } catch (err) {
+        console.error('[VANTA] window.voidAudio.setAtmosProfile failed:', err);
       }
     }
   }

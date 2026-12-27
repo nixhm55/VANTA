@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, X } from 'lucide-react';
 import { audioEngine } from '../audio/engine';
 import type { EngineSnapshot, ThemeMode } from '../types/music';
-import type { VoidAtmosEngine } from '../types/voidAudio';
+import type { VoidAtmosEngine, VoidAtmosProfile } from '../types/voidAudio';
 
 interface SettingsModalProps {
   open: boolean;
@@ -17,6 +17,12 @@ interface SettingsModalProps {
 const ATMOS_ENGINE_OPTIONS: ReadonlyArray<{ value: VoidAtmosEngine; label: string }> = [
   { value: 'vanta', label: 'VANTA Dolby Atmos' },
   { value: 'native', label: 'Native Dolby Atmos' },
+];
+
+const SPATIAL_IMMERSION_OPTIONS: ReadonlyArray<{ value: VoidAtmosProfile; label: string }> = [
+  { value: 'intimate', label: 'Intimate' },
+  { value: 'studio', label: 'Studio' },
+  { value: 'cinema', label: 'Cinema' },
 ];
 
 export function SettingsModal({
@@ -63,10 +69,16 @@ export function SettingsModal({
 
   const selectedAtmosOption =
     ATMOS_ENGINE_OPTIONS.find((opt) => opt.value === engine.atmosEngine) ?? ATMOS_ENGINE_OPTIONS[0];
+  const showSpatialImmersion =
+    engine.nativeAtmosSupported !== true || engine.atmosEngine === 'vanta';
 
   const handleSelectAtmosEngine = (next: VoidAtmosEngine) => {
     setAtmosMenuOpen(false);
     void audioEngine.setAtmosEngine(next);
+  };
+
+  const handleSelectAtmosProfile = (next: VoidAtmosProfile) => {
+    void audioEngine.setAtmosProfile(next);
   };
 
   return (
@@ -156,67 +168,108 @@ export function SettingsModal({
             </button>
           </section>
 
-          {/* Hardware-Gated Dolby Atmos Engine Selector (only rendered when nativeAtmosSupported === true) */}
-          {engine.nativeAtmosSupported === true && (
-            <section className="space-y-2.5 pb-4 border-b border-[var(--border)]">
-              <div>
-                <div className="text-xs font-medium text-[var(--fg)]">Dolby Atmos Engine</div>
-                <div className="text-[11px] text-[var(--fg-muted)] mt-0.5">
-                  Applies to Dolby Atmos tracks only
+          {/* Dolby Atmos Section */}
+          <section className="space-y-4 pb-4 border-b border-[var(--border)]">
+            {/* Hardware-Gated Dolby Atmos Engine Selector (only rendered when nativeAtmosSupported === true) */}
+            {engine.nativeAtmosSupported === true && (
+              <div className="space-y-2.5">
+                <div>
+                  <div className="text-xs font-medium text-[var(--fg)]">Dolby Atmos Engine</div>
+                  <div className="text-[11px] text-[var(--fg-muted)] mt-0.5">
+                    Applies to Dolby Atmos tracks only
+                  </div>
+                </div>
+
+                <div ref={dropdownRef} className="relative">
+                  <button
+                    type="button"
+                    aria-haspopup="listbox"
+                    aria-expanded={atmosMenuOpen}
+                    onClick={() => setAtmosMenuOpen((prev) => !prev)}
+                    className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-xs font-medium text-[var(--fg)] transition-colors cursor-pointer ${
+                      atmosMenuOpen
+                        ? 'border-[var(--fg)] bg-[var(--bg-surface-hover)]'
+                        : 'border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)]'
+                    }`}
+                  >
+                    <span className="truncate">{selectedAtmosOption.label}</span>
+                    <ChevronDown
+                      className={`w-4 h-4 text-[var(--fg-muted)] shrink-0 transition-transform duration-200 ${
+                        atmosMenuOpen ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  {atmosMenuOpen && (
+                    <div
+                      role="listbox"
+                      aria-label="Dolby Atmos Engine"
+                      className="absolute left-0 right-0 top-full mt-1.5 z-20 rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] p-1 shadow-[0_14px_40px_rgba(0,0,0,0.55)]"
+                    >
+                      {ATMOS_ENGINE_OPTIONS.map((option) => {
+                        const isSelected = option.value === engine.atmosEngine;
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            onClick={() => handleSelectAtmosEngine(option.value)}
+                            className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs text-left transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'bg-[var(--bg-surface-hover)] text-[var(--fg)] font-medium'
+                                : 'text-[var(--fg-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--fg)]'
+                            }`}
+                          >
+                            <span>{option.label}</span>
+                            {isSelected && <Check className="w-3.5 h-3.5 text-[var(--fg)] shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
+            )}
 
-              <div ref={dropdownRef} className="relative">
-                <button
-                  type="button"
-                  aria-haspopup="listbox"
-                  aria-expanded={atmosMenuOpen}
-                  onClick={() => setAtmosMenuOpen((prev) => !prev)}
-                  className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border text-xs font-medium text-[var(--fg)] transition-colors cursor-pointer ${
-                    atmosMenuOpen
-                      ? 'border-[var(--fg)] bg-[var(--bg-surface-hover)]'
-                      : 'border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-hover)]'
-                  }`}
-                >
-                  <span className="truncate">{selectedAtmosOption.label}</span>
-                  <ChevronDown
-                    className={`w-4 h-4 text-[var(--fg-muted)] shrink-0 transition-transform duration-200 ${
-                      atmosMenuOpen ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-
-                {atmosMenuOpen && (
-                  <div
-                    role="listbox"
-                    aria-label="Dolby Atmos Engine"
-                    className="absolute left-0 right-0 top-full mt-1.5 z-20 rounded-xl border border-[var(--border-strong)] bg-[var(--bg)] p-1 shadow-[0_14px_40px_rgba(0,0,0,0.55)]"
-                  >
-                    {ATMOS_ENGINE_OPTIONS.map((option) => {
-                      const isSelected = option.value === engine.atmosEngine;
-                      return (
-                        <button
-                          key={option.value}
-                          type="button"
-                          role="option"
-                          aria-selected={isSelected}
-                          onClick={() => handleSelectAtmosEngine(option.value)}
-                          className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-xs text-left transition-colors cursor-pointer ${
-                            isSelected
-                              ? 'bg-[var(--bg-surface-hover)] text-[var(--fg)] font-medium'
-                              : 'text-[var(--fg-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--fg)]'
-                          }`}
-                        >
-                          <span>{option.label}</span>
-                          {isSelected && <Check className="w-3.5 h-3.5 text-[var(--fg)] shrink-0" />}
-                        </button>
-                      );
-                    })}
+            {/* VANTA Studio BRIR Spatial Immersion Profile (visible when VANTA Atmos is selected or native Atmos is unsupported) */}
+            {showSpatialImmersion && (
+              <div className="space-y-2.5">
+                <div>
+                  <div className="text-xs font-medium text-[var(--fg)]">Spatial Immersion</div>
+                  <div className="text-[11px] text-[var(--fg-muted)] mt-0.5">
+                    VANTA 7.1.4 Studio BRIR room acoustic profile
                   </div>
-                )}
+                </div>
+
+                <div
+                  role="radiogroup"
+                  aria-label="Spatial Immersion"
+                  className="grid grid-cols-3 gap-1.5 p-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)]"
+                >
+                  {SPATIAL_IMMERSION_OPTIONS.map((option) => {
+                    const isSelected = engine.atmosProfile === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSelected}
+                        onClick={() => handleSelectAtmosProfile(option.value)}
+                        className={`px-2.5 py-2 rounded-lg text-xs font-medium transition-all cursor-pointer ${
+                          isSelected
+                            ? 'bg-[var(--invert-bg)] text-[var(--invert-fg)] shadow-sm'
+                            : 'text-[var(--fg-muted)] hover:text-[var(--fg)] hover:bg-[var(--bg-surface-hover)]'
+                        }`}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </section>
-          )}
+            )}
+          </section>
 
           {/* Audio Engine Defaults */}
           <section className="space-y-3">

@@ -2,6 +2,8 @@ export type VoidAtmosMode = 'binaural' | 'speaker' | 'stereo';
 
 export type VoidAtmosEngine = 'vanta' | 'native';
 
+export type VoidAtmosProfile = 'intimate' | 'studio' | 'cinema';
+
 export type VoidPlaybackStatus = 'idle' | 'loading' | 'playing' | 'paused' | 'stopped' | 'error';
 
 export interface VoidEqBand {
@@ -63,7 +65,12 @@ export interface VoidProbeRequest {
 export interface VoidStateChangeEvent {
   status?: VoidPlaybackStatus | string;
   state?: VoidPlaybackStatus | string;
+  loading?: boolean;
+  error?: string | null;
+  errorMessage?: string | null;
   source?: string;
+  trackPath?: string;
+  trackGeneration?: number;
   codec?: string;
   codecBadge?: string;
   sampleRate?: number;
@@ -73,6 +80,7 @@ export interface VoidStateChangeEvent {
   nativeAtmosSupported?: boolean;
   atmosEngine?: VoidAtmosEngine | string;
   activeAtmosEngine?: VoidAtmosEngine | string | null;
+  atmosProfile?: VoidAtmosProfile | string;
   atmosObjects?: number;
   atmosObjectCount?: number;
   bitPerfectActive?: boolean;
@@ -90,6 +98,9 @@ export interface VoidStateChangeEvent {
 }
 
 export interface VoidProgressEvent {
+  source?: string;
+  trackPath?: string;
+  trackGeneration?: number;
   currentTime?: number;
   position?: number;
   positionSec?: number;
@@ -135,8 +146,12 @@ export interface VoidAudioBridge {
   getState?(): Promise<VoidStateChangeEvent>;
   getPosition?(): Promise<number>;
   probeMetadata(request: VoidProbeRequest): Promise<VoidAudioMetadata>;
+  preloadTrack?(path: string): Promise<void> | void;
+  saveLibrary?(data: unknown): Promise<void> | void;
+  loadLibrary?(): Promise<unknown>;
   setAtmosMode?(mode: VoidAtmosMode): Promise<void> | void;
   setAtmosEngine?(engine: VoidAtmosEngine): Promise<void> | void;
+  setAtmosProfile?(profile: VoidAtmosProfile): Promise<void> | void;
   setEq?(bands: VoidEqBand[]): Promise<void> | void;
   setLoudnessNormalization?(enabled: boolean, targetLufs?: number): Promise<void> | void;
   setLoudnessNorm?(enabled: boolean, targetLufs?: number): Promise<void> | void;

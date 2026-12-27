@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { Volume2, VolumeX } from 'lucide-react';
 import { queueHighResCoverLoad } from './audio/coverCache';
 import { audioEngine } from './audio/engine';
+import { loadPersistedLibrary, savePersistedLibrary } from './audio/libraryStorage';
 import { localTrackSource } from './audio/sources';
 import { AudioEngineDrawer } from './components/AudioEngineDrawer';
 import { SettingsModal } from './components/SettingsModal';
@@ -13,6 +15,8 @@ import type { AppView, ThemeMode, Track } from './types/music';
 
 const THEME_STORAGE_KEY = 'vanta.theme';
 const AMBIENCE_STORAGE_KEY = 'vanta.ambience';
+const LEFT_DOUBLE_PRESS_WINDOW_MS = 600;
+const VOLUME_HUD_DURATION_MS = 1200;
 
 function readSavedTheme(): ThemeMode {
   try {
@@ -32,6 +36,19 @@ function readSavedAmbience(): boolean {
   }
 }
 
+function isEditableEventTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (
+    target.tagName === 'INPUT' ||
+    target.tagName === 'TEXTAREA' ||
+    target.tagName === 'SELECT' ||
+    target.isContentEditable
+  ) {
+    return true;
+  }
+  return Boolean(target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]'));
+}
+
 export function App() {
   const engine = useSyncExternalStore(
     audioEngine.subscribeEngine,
@@ -40,12 +57,24 @@ export function App() {
 
   const [theme, setTheme] = useState<ThemeMode>(readSavedTheme);
   const [ambienceEnabled, setAmbienceEnabled] = useState<boolean>(readSavedAmbience);
+  const [libraryHydrated, setLibraryHydrated] = useState(false);
   const [view, setView] = useState<AppView>('home');
   const [tracks, setTracks] = useState<Track[]>([]);
   const [activeTrackId, setActiveTrackId] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [dspOpen, setDspOpen] = useState(false);
   const [dropError, setDropError] = useState<string | null>(null);
+  const [volumeHud, setVolumeHud] = useState<{ percent: number; visible: boolean }>({
+    percent: Math.round(engine.volume * 100),
+    visible: false,
+  });
+
+  const tracksRef = useRef<Track[]>(tracks);
+  tracksRef.current = tracks;
+  const activeTrackIdRef = useRef<string | null>(activeTrackId);
+  activeTrackIdRef.current = activeTrackId;
+  const lastLeftPressAtRef = useRef<number>(0);
+  const volumeHudTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeIndex = useMemo(
     () => tracks.findIndex((t) => t.id === activeTrackId),
@@ -63,6 +92,52 @@ export function App() {
     }
   }, [theme]);
 
+  // Load persisted library & session BEFORE rendering the empty state
+  useEffect(() => {
+    let cancelled = false;
+    void loadPersistedLibrary()
+      .then((session) => {
+        if (cancelled) return;
+        if (session.tracks.length > 0) {
+          setTracks(session.tracks);
+          setActiveTrackId(session.activeTrackId);
+          setView('library');
+        }
+      })
+      .catch((err) => {
+        console.error('[VANTA] Failed to load persisted library:', err);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLibraryHydrated(true);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Save library immediately on every add/remove/reorder/update after hydration
+  useEffect(() => {
+    if (!libraryHydrated) return;
+    void savePersistedLibrary(tracks, activeTrackId);
+  }, [libraryHydrated, tracks, activeTrackId]);
+
+  // Flush persisted library on beforeunload / pagehide (Cmd + Q)
+  useEffect(() => {
+    if (!libraryHydrated) return;
+    const flushLibrary = () => {
+      void savePersistedLibrary(tracksRef.current, activeTrackIdRef.current);
+    };
+    window.addEventListener('beforeunload', flushLibrary);
+    window.addEventListener('pagehide', flushLibrary);
+    return () => {
+      window.removeEventListener('beforeunload', flushLibrary);
+      window.removeEventListener('pagehide', flushLibrary);
+    };
+  }, [libraryHydrated]);
+
   const handleToggleAmbience = useCallback((enabled: boolean) => {
     setAmbienceEnabled(enabled);
     try {
@@ -70,6 +145,25 @@ export function App() {
     } catch {
       // Ignore storage errors
     }
+  }, []);
+
+  const showVolumeHud = useCallback((percent: number) => {
+    setVolumeHud({ percent, visible: true });
+    if (volumeHudTimerRef.current !== null) {
+      clearTimeout(volumeHudTimerRef.current);
+    }
+    volumeHudTimerRef.current = setTimeout(() => {
+      setVolumeHud((curr) => ({ ...curr, visible: false }));
+      volumeHudTimerRef.current = null;
+    }, VOLUME_HUD_DURATION_MS);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (volumeHudTimerRef.current !== null) {
+        clearTimeout(volumeHudTimerRef.current);
+      }
+    };
   }, []);
 
   const playTrackAndOpen = useCallback((track: Track) => {
@@ -108,43 +202,106 @@ export function App() {
     });
   }, [tracks.length, handleNext]);
 
-  // Background high-res cover pre-caching for the next queued track (one-by-one)
+  // Background high-res cover pre-caching + TrueHD/native next-track prefetch hook
   useEffect(() => {
     if (tracks.length < 2 || activeIndex < 0) return;
     const nextTrack = tracks[(activeIndex + 1) % tracks.length];
-    if (nextTrack?.coverFullSource) {
+    if (!nextTrack) return;
+
+    if (nextTrack.coverFullSource) {
       void queueHighResCoverLoad(nextTrack.id, nextTrack.coverFullSource);
     }
-  }, [tracks, activeIndex]);
+    if (engine.status === 'playing' || engine.status === 'loading') {
+      audioEngine.preloadTrack(nextTrack);
+    }
+  }, [tracks, activeIndex, engine.status]);
 
-  // Spacebar play/pause shortcut when focused outside inputs
+  // Global keyboard controls: Space, ArrowUp/Down volume (+/-5%), ArrowRight Next, ArrowLeft single=0:00 / double=Prev
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code !== 'Space' || !activeTrack) return;
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableEventTarget(e.target)) return;
+
+      if (e.code === 'Space') {
+        if (!activeTrack) return;
+        e.preventDefault();
+        if (!e.repeat) {
+          void audioEngine.togglePlayPause();
+        }
         return;
       }
-      e.preventDefault();
-      void audioEngine.togglePlayPause();
+
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        const pct = audioEngine.adjustVolumeBy(0.05);
+        showVolumeHud(pct);
+        return;
+      }
+
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        const pct = audioEngine.adjustVolumeBy(-0.05);
+        showVolumeHud(pct);
+        return;
+      }
+
+      if (e.key === 'ArrowRight') {
+        if (tracks.length === 0) return;
+        e.preventDefault();
+        if (e.repeat) return;
+        lastLeftPressAtRef.current = 0;
+        handleNext();
+        return;
+      }
+
+      if (e.key === 'ArrowLeft') {
+        if (!activeTrack && tracks.length === 0) return;
+        e.preventDefault();
+        if (e.repeat) return;
+
+        const now = Date.now();
+        if (now - lastLeftPressAtRef.current <= LEFT_DOUBLE_PRESS_WINDOW_MS) {
+          lastLeftPressAtRef.current = 0;
+          handlePrev();
+        } else {
+          lastLeftPressAtRef.current = now;
+          void audioEngine.seek(0, activeTrack?.duration);
+        }
+      }
     };
+
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTrack]);
+  }, [activeTrack, tracks.length, handleNext, handlePrev, showVolumeHud]);
 
   const handleTracksImported = useCallback(
     (imported: Track[]) => {
-      setTracks((prev) => [...prev, ...imported]);
-      if (imported.length > 0) {
-        // Immediately open & play the first newly added track
-        playTrackAndOpen(imported[0]);
-      }
+      if (imported.length === 0) return;
+      let targetToPlay: Track = imported[0];
+
+      setTracks((prev) => {
+        const existingByPath = new Map<string, Track>();
+        for (const t of prev) {
+          if (t.source.kind === 'native-path') {
+            existingByPath.set(t.source.path, t);
+          }
+        }
+        const additions: Track[] = [];
+        for (const item of imported) {
+          if (item.source.kind === 'native-path') {
+            const existing = existingByPath.get(item.source.path);
+            if (existing) {
+              if (item === imported[0]) targetToPlay = existing;
+              continue;
+            }
+          }
+          additions.push(item);
+        }
+        return additions.length > 0 ? [...prev, ...additions] : prev;
+      });
+
+      // Immediately open & play the first newly added track
+      playTrackAndOpen(targetToPlay);
     },
     [playTrackAndOpen]
   );
@@ -214,42 +371,48 @@ export function App() {
         onOpenSettings={() => setSettingsOpen(true)}
       />
 
-      {view === 'home' && <HomePage onAddSong={() => setView('add')} />}
+      {!libraryHydrated ? (
+        <div className="min-h-dvh w-full" aria-busy="true" />
+      ) : (
+        <>
+          {view === 'home' && <HomePage onAddSong={() => setView('add')} />}
 
-      {view === 'add' && (
-        <AddSongPage
-          engineMode={engine.mode}
-          onTracksImported={handleTracksImported}
-        />
-      )}
+          {view === 'add' && (
+            <AddSongPage
+              engineMode={engine.mode}
+              onTracksImported={handleTracksImported}
+            />
+          )}
 
-      {view === 'library' && (
-        <LibraryPage
-          tracks={tracks}
-          activeTrackId={activeTrackId}
-          engine={engine}
-          onSelectTrack={playTrackAndOpen}
-          onRemoveTrack={handleRemoveTrack}
-          onAddSong={() => setView('add')}
-        />
-      )}
+          {view === 'library' && (
+            <LibraryPage
+              tracks={tracks}
+              activeTrackId={activeTrackId}
+              engine={engine}
+              onSelectTrack={playTrackAndOpen}
+              onRemoveTrack={handleRemoveTrack}
+              onAddSong={() => setView('add')}
+            />
+          )}
 
-      {view === 'player' && activeTrack && (
-        <PlayerPage
-          track={activeTrack}
-          queue={tracks}
-          engine={engine}
-          ambienceEnabled={ambienceEnabled}
-          onSelectTrack={playTrackAndOpen}
-          onPrev={handlePrev}
-          onNext={handleNext}
-          onOpenDsp={() => setDspOpen(true)}
-          onAttachLyrics={handleAttachLyrics}
-        />
-      )}
+          {view === 'player' && activeTrack && (
+            <PlayerPage
+              track={activeTrack}
+              queue={tracks}
+              engine={engine}
+              ambienceEnabled={ambienceEnabled}
+              onSelectTrack={playTrackAndOpen}
+              onPrev={handlePrev}
+              onNext={handleNext}
+              onOpenDsp={() => setDspOpen(true)}
+              onAttachLyrics={handleAttachLyrics}
+            />
+          )}
 
-      {view === 'player' && !activeTrack && (
-        <HomePage onAddSong={() => setView('add')} />
+          {view === 'player' && !activeTrack && (
+            <HomePage onAddSong={() => setView('add')} />
+          )}
+        </>
       )}
 
       <SettingsModal
@@ -267,6 +430,31 @@ export function App() {
         onClose={() => setDspOpen(false)}
         engine={engine}
       />
+
+      {/* Minimal monochrome Volume HUD toast for ArrowUp / ArrowDown */}
+      <div
+        aria-live="polite"
+        className={`pointer-events-none fixed bottom-7 left-1/2 -translate-x-1/2 z-50 transition-all duration-200 ${
+          volumeHud.visible ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-2'
+        }`}
+      >
+        <div className="inline-flex items-center gap-3 px-4 py-2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-elevated)]/95 backdrop-blur-md shadow-[0_12px_40px_rgba(0,0,0,0.45)]">
+          {volumeHud.percent === 0 ? (
+            <VolumeX className="w-3.5 h-3.5 text-[var(--fg-muted)]" />
+          ) : (
+            <Volume2 className="w-3.5 h-3.5 text-[var(--fg)]" />
+          )}
+          <div className="w-24 h-[2.5px] rounded-full bg-[var(--border-strong)] overflow-hidden">
+            <div
+              className="h-full rounded-full bg-[var(--fg)] transition-[width] duration-75"
+              style={{ width: `${volumeHud.percent}%` }}
+            />
+          </div>
+          <span className="text-[11px] font-medium tabular-nums text-[var(--fg)] w-8 text-right">
+            {volumeHud.percent}%
+          </span>
+        </div>
+      </div>
 
       {dropError && (
         <div

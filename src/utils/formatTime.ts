@@ -1,5 +1,6 @@
 import { isTrueHdAtmosCodec, resolveAtmosBadge } from '../audio/formatClassifier';
 import type { EngineSnapshot, Track } from '../types/music';
+import type { VoidAtmosProfile } from '../types/voidAudio';
 
 export function formatDuration(seconds: number): string {
   if (!Number.isFinite(seconds) || seconds < 0) return '0:00';
@@ -34,6 +35,18 @@ export function formatSampleRate(hz?: number): string {
   return Number.isInteger(khz) ? `${khz} kHz` : `${khz.toFixed(1)} kHz`;
 }
 
+function formatBrirProfileLabel(profile: VoidAtmosProfile): string {
+  switch (profile) {
+    case 'intimate':
+      return 'VANTA Intimate BRIR';
+    case 'cinema':
+      return 'VANTA Cinema BRIR';
+    case 'studio':
+    default:
+      return 'VANTA Studio BRIR';
+  }
+}
+
 export function buildTechSpecReadout(track: Track, engine: EngineSnapshot): string {
   const sampleRate = engine.liveSampleRate ?? track.sampleRate;
   const bitDepth = engine.liveBitDepth ?? track.bitDepth;
@@ -56,12 +69,6 @@ export function buildTechSpecReadout(track: Track, engine: EngineSnapshot): stri
   }
 
   if (track.tier === 'atmos' || track.isAtmos) {
-    if (engine.activeAtmosEngine === 'native') {
-      const sr = formatSampleRate(sampleRate ?? 48000);
-      const objLabel = atmosObjects ? `${atmosObjects} Objects` : 'Spatial Objects';
-      return `${sr} · ${objLabel} · Native macOS Atmos`;
-    }
-
     const atmosBadge = resolveAtmosBadge(codec, sampleRate);
     const isTrueHd =
       atmosBadge === 'Dolby Atmos · Hi-Res Lossless' ||
@@ -69,6 +76,11 @@ export function buildTechSpecReadout(track: Track, engine: EngineSnapshot): stri
       track.badge === 'Dolby Atmos · Hi-Res Lossless' ||
       track.badge === 'Dolby Atmos · Lossless' ||
       isTrueHdAtmosCodec(codec);
+
+    const isNativeAtmos = engine.activeAtmosEngine === 'native';
+    const rendererLabel = isNativeAtmos
+      ? 'Native Spatial Audio'
+      : formatBrirProfileLabel(engine.atmosProfile);
 
     if (isTrueHd) {
       const bits = bitDepth && bitDepth > 0 ? bitDepth : 24;
@@ -78,18 +90,12 @@ export function buildTechSpecReadout(track: Track, engine: EngineSnapshot): stri
           ? 96000
           : 48000;
       const sr = formatSampleRate(sampleRate ?? defaultRate);
-      return `${bits}-bit · ${sr} · TrueHD Spatial Objects`;
+      return `${bits}-bit · ${sr} · TrueHD · ${rendererLabel}`;
     }
 
     const sr = formatSampleRate(sampleRate ?? 48000);
     const objLabel = atmosObjects ? `${atmosObjects} Objects` : 'Spatial Objects';
-    const modeLabel =
-      engine.dsp.atmosMode === 'binaural'
-        ? 'Cavern Binaural'
-        : engine.dsp.atmosMode === 'speaker'
-          ? 'Cavern Speaker'
-          : 'Stereo Downmix';
-    return `${sr} · ${objLabel} · ${modeLabel}`;
+    return `${sr} · ${objLabel} · ${rendererLabel}`;
   }
 
   const parts: string[] = [];

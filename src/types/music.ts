@@ -1,6 +1,7 @@
 import type {
   VoidAtmosEngine,
   VoidAtmosMode,
+  VoidAtmosProfile,
   VoidEqBand,
   VoidOutputDevice,
   VoidPlaybackStatus,
@@ -102,8 +103,10 @@ export interface EngineSnapshot {
   nativeAtmosSupported: boolean;
   atmosEngine: VoidAtmosEngine;
   activeAtmosEngine: VoidAtmosEngine | null;
+  atmosProfile: VoidAtmosProfile;
   status: VoidPlaybackStatus;
   activeTrackId: string | null;
+  activeSwitchId: number;
   volume: number;
   muted: boolean;
   bufferRatio: number;
@@ -121,4 +124,6 @@ export interface EngineSnapshot {
 export interface ProgressSnapshot {
   currentTime: number;
   duration: number;
+  switchId: number;
+  updatedAt: number;
 }
