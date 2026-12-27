@@ -26,6 +26,7 @@ export interface TrackSourceProvider {
   readonly id: string;
   readonly label: string;
   pickNativeTracks?(options?: VoidPickFilesOptions): Promise<TrackImportSummary>;
+  pickNativeFolders?(options?: VoidPickFilesOptions): Promise<TrackImportSummary>;
   importFromPaths(paths: string[]): Promise<TrackImportSummary>;
   importFromBrowserFiles(files: FileList | File[]): Promise<TrackImportSummary>;
 }
@@ -309,15 +310,59 @@ async function buildTrackFromBrowserFile(file: File): Promise<BuildTrackOutcome>
 export function hasNativeFilePicker(): boolean {
   return Boolean(
     typeof window.voidAudio?.pickFiles === 'function' ||
+      typeof window.voidAudio?.pickFolders === 'function' ||
       (window.voidFilesystem &&
         (typeof window.voidFilesystem.openAudioDialog === 'function' ||
           typeof window.voidFilesystem.openFileDialog === 'function'))
   );
 }
 
+export function hasNativeFolderPicker(): boolean {
+  return Boolean(
+    typeof window.voidAudio?.pickFolders === 'function' ||
+      typeof window.voidAudio?.pickFiles === 'function'
+  );
+}
+
 export const localTrackSource: TrackSourceProvider = {
   id: 'local',
   label: 'Local Audio Files',
+
+  async pickNativeFolders(options?: VoidPickFilesOptions): Promise<TrackImportSummary> {
+    const extList = options?.extensions ?? [...ACCEPTED_AUDIO_EXTENSIONS];
+
+    if (typeof window.voidAudio?.pickFolders === 'function') {
+      try {
+        const pickedPaths = await window.voidAudio.pickFolders({
+          multiple: options?.multiple ?? true,
+          directories: true,
+          mode: 'folders',
+          extensions: extList,
+        });
+
+        if (!Array.isArray(pickedPaths) || pickedPaths.length === 0) {
+          return { tracks: [], skippedCount: 0, errors: [] };
+        }
+
+        return this.importFromPaths(pickedPaths);
+      } catch (err) {
+        const msg = `Native folder picker failed: ${formatErrorMessage(err)}`;
+        console.error('[VANTA] window.voidAudio.pickFolders failed:', err);
+        return { tracks: [], skippedCount: 0, errors: [msg] };
+      }
+    }
+
+    if (typeof window.voidAudio?.pickFiles === 'function') {
+      return this.pickNativeTracks?.({
+        multiple: options?.multiple ?? true,
+        directories: true,
+        mode: 'folders',
+        extensions: extList,
+      }) ?? { tracks: [], skippedCount: 0, errors: [] };
+    }
+
+    return { tracks: [], skippedCount: 0, errors: [] };
+  },
 
   async pickNativeTracks(options?: VoidPickFilesOptions): Promise<TrackImportSummary> {
     // 1. Prefer window.voidAudio.pickFiles (VOID-ENGINE max native picker)
@@ -326,6 +371,7 @@ export const localTrackSource: TrackSourceProvider = {
         const pickedPaths = await window.voidAudio.pickFiles({
           multiple: options?.multiple ?? true,
           directories: options?.directories ?? false,
+          ...(options?.mode ? { mode: options.mode } : {}),
           extensions: options?.extensions ?? [...ACCEPTED_AUDIO_EXTENSIONS],
         });
 

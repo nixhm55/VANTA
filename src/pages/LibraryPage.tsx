@@ -19,19 +19,20 @@ interface LibraryPageProps {
   onAddSong: () => void;
 }
 
-type FormatFilterKey = 'all' | 'dsd' | 'atmos' | 'lossless' | 'hires';
+type FormatFilterKey = 'dsd' | 'atmos' | 'all' | 'lossless' | 'hires';
 
 interface FilterTabDef {
   key: FormatFilterKey;
   label: string;
+  alignClass: string;
 }
 
 const FILTER_TABS: FilterTabDef[] = [
-  { key: 'all', label: 'All' },
-  { key: 'dsd', label: 'DSD' },
-  { key: 'atmos', label: 'Dolby Atmos' },
-  { key: 'lossless', label: 'Lossless' },
-  { key: 'hires', label: 'Hi-Res Lossless' },
+  { key: 'dsd', label: 'DSD', alignClass: 'justify-self-start' },
+  { key: 'atmos', label: 'Dolby Atmos', alignClass: 'justify-self-center' },
+  { key: 'all', label: 'All', alignClass: 'justify-self-center' },
+  { key: 'lossless', label: 'Lossless', alignClass: 'justify-self-center' },
+  { key: 'hires', label: 'Hi-Res Lossless', alignClass: 'justify-self-end' },
 ];
 
 const MAX_STAGGER_ROWS = 14;
@@ -195,36 +196,14 @@ export function LibraryPage({
 
   return (
     <main className="min-h-dvh w-full max-w-4xl mx-auto px-6 pt-24 pb-20">
-      <div className="flex items-end justify-between gap-4 mb-6">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-light tracking-[-0.03em] text-[var(--fg)]">
-            Library
-          </h1>
-          <p className="text-xs text-[var(--fg-muted)] mt-1.5 tabular-nums">
-            {activeFilter === 'all'
-              ? `${tracks.length} local track${tracks.length === 1 ? '' : 's'} ready for playback`
-              : `${filteredTracks.length} of ${tracks.length} track${tracks.length === 1 ? '' : 's'}`}
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={onAddSong}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-full border border-[var(--border-strong)] bg-[var(--bg-pill)] hover:bg-[var(--bg-surface-hover)] text-xs text-[var(--fg)] transition-all active:scale-95 cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>Add Your Song</span>
-        </button>
-      </div>
-
-      {/* Minimal Format Filter Tab Bar with Elastic Sliding Underline */}
+      {/* Full-Width Minimal Format Filter Tab Bar with Centered "All" & Elastic Sliding Underline */}
       {tracks.length > 0 && (
-        <div className="mb-6 border-b border-[var(--border)] overflow-x-auto vanta-scroll">
+        <div className="mb-6 w-full border-b border-[var(--border)] overflow-x-auto vanta-scroll">
           <div
             ref={tabBarRef}
             role="tablist"
             aria-label="Filter library by audio format"
-            className="relative inline-flex items-center gap-5 sm:gap-7 min-w-max pb-3"
+            className="relative grid grid-cols-5 items-center w-full min-w-[440px] pb-3.5"
           >
             {FILTER_TABS.map((tab) => {
               const isSelected = activeFilter === tab.key;
@@ -238,7 +217,7 @@ export function LibraryPage({
                   role="tab"
                   aria-selected={isSelected}
                   onClick={() => handleTabClick(tab.key)}
-                  className={`inline-flex items-center gap-1.5 text-xs tracking-[0.02em] transition-colors duration-200 cursor-pointer whitespace-nowrap select-none py-0.5 ${
+                  className={`${tab.alignClass} inline-flex items-center gap-1.5 text-xs tracking-[0.02em] transition-colors duration-200 cursor-pointer whitespace-nowrap select-none py-0.5 ${
                     isSelected
                       ? 'text-[var(--fg)] font-medium'
                       : 'text-[var(--fg-muted)] hover:text-[var(--fg)]'
@@ -279,7 +258,7 @@ export function LibraryPage({
             className="mt-5 inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-[var(--invert-bg)] text-[var(--invert-fg)] text-xs font-medium transition-transform active:scale-95 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>Add Your Song</span>
+            <span>Add Song</span>
           </button>
         </div>
       ) : filteredTracks.length === 0 ? (

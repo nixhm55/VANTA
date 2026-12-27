@@ -4,7 +4,12 @@ import {
   FILE_INPUT_ACCEPT,
   SUPPORTED_FORMAT_DIRECTORY,
 } from '../audio/formatClassifier';
-import { hasNativeFilePicker, localTrackSource, type TrackImportSummary } from '../audio/sources';
+import {
+  hasNativeFilePicker,
+  hasNativeFolderPicker,
+  localTrackSource,
+  type TrackImportSummary,
+} from '../audio/sources';
 import { DolbyDoubleDSvg, DsdLogoSvg, TwinWaveIcon } from '../components/FormatMarks';
 import type { Track } from '../types/music';
 
@@ -15,6 +20,7 @@ interface AddSongPageProps {
 
 export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const folderInputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [pathInput, setPathInput] = useState('');
@@ -23,6 +29,7 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
 
   const isNative = engineMode === 'native';
   const nativePickerAvailable = isNative && hasNativeFilePicker();
+  const nativeFolderPickerAvailable = isNative && hasNativeFolderPicker();
 
   const finishImport = (result: TrackImportSummary) => {
     const { tracks, skippedCount, errors } = result;
@@ -76,24 +83,32 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
   };
 
   const handleSelectFolder = async () => {
-    if (isImporting || !nativePickerAvailable || !localTrackSource.pickNativeTracks) return;
+    if (isImporting) return;
     setStatusMessage(null);
     setErrorMessages([]);
-    setIsImporting(true);
-    try {
-      const result = await localTrackSource.pickNativeTracks({
-        multiple: true,
-        directories: true,
-      });
-      finishImport(result);
-    } catch (err) {
-      console.error('[VANTA] Failed to add native audio folder:', err);
-      setErrorMessages([
-        err instanceof Error ? err.message : 'Failed to scan selected folder.',
-      ]);
-    } finally {
-      setIsImporting(false);
+
+    if (nativeFolderPickerAvailable && localTrackSource.pickNativeFolders) {
+      setIsImporting(true);
+      try {
+        const result = await localTrackSource.pickNativeFolders({
+          multiple: true,
+          directories: true,
+          mode: 'folders',
+        });
+        finishImport(result);
+      } catch (err) {
+        console.error('[VANTA] Failed to add native audio folder:', err);
+        setErrorMessages([
+          err instanceof Error ? err.message : 'Failed to scan selected folder.',
+        ]);
+      } finally {
+        setIsImporting(false);
+      }
+      return;
     }
+
+    // Browser-only fallback using webkitdirectory
+    folderInputRef.current?.click();
   };
 
   const handleBrowserFiles = async (files: FileList | File[]) => {
@@ -145,7 +160,7 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
       {/* Header */}
       <div className="mb-8">
         <h1 className="text-2xl sm:text-3xl font-light tracking-[-0.03em] text-[var(--fg)]">
-          Add Your Song
+          Add Song
         </h1>
         <p className="text-sm text-[var(--fg-muted)] mt-2 leading-relaxed">
           {isNative
@@ -196,17 +211,15 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
             <span>{isImporting ? 'Probing Audio Metadata...' : 'Upload / Select Audio Files'}</span>
           </button>
 
-          {nativePickerAvailable && (
-            <button
-              type="button"
-              disabled={isImporting}
-              onClick={() => void handleSelectFolder()}
-              className="inline-flex items-center gap-2 px-5 py-3 rounded-full border border-[var(--border-strong)] bg-[var(--bg-pill)] hover:bg-[var(--bg-surface-hover)] text-sm font-normal text-[var(--fg)] transition-colors disabled:opacity-50 cursor-pointer"
-            >
-              <FolderPlus className="w-4 h-4 text-[var(--fg-muted)]" />
-              <span>Add Folder</span>
-            </button>
-          )}
+          <button
+            type="button"
+            disabled={isImporting}
+            onClick={() => void handleSelectFolder()}
+            className="inline-flex items-center gap-2 px-5 py-3 rounded-full border border-[var(--border-strong)] bg-[var(--bg-pill)] hover:bg-[var(--bg-surface-hover)] text-sm font-normal text-[var(--fg)] transition-colors disabled:opacity-50 cursor-pointer"
+          >
+            <FolderPlus className="w-4 h-4 text-[var(--fg-muted)]" />
+            <span>Add Folder</span>
+          </button>
         </div>
 
         <p className="text-xs text-[var(--fg-muted)] mt-4 max-w-md leading-relaxed">
@@ -220,6 +233,20 @@ export function AddSongPage({ engineMode, onTracksImported }: AddSongPageProps) 
           type="file"
           multiple
           accept={FILE_INPUT_ACCEPT}
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files) {
+              void handleBrowserFiles(e.target.files);
+            }
+            e.target.value = '';
+          }}
+        />
+
+        <input
+          ref={folderInputRef}
+          type="file"
+          multiple
+          webkitdirectory=""
           className="hidden"
           onChange={(e) => {
             if (e.target.files) {

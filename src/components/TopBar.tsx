@@ -1,9 +1,8 @@
-import { ArrowLeft, Disc3, Library, Settings } from 'lucide-react';
+import { ArrowLeft, Disc3, Library, Plus, Settings } from 'lucide-react';
 import type { AppView } from '../types/music';
 
 interface TopBarProps {
   view: AppView;
-  engineMode: 'native' | 'browser';
   trackCount: number;
   hasActiveTrack: boolean;
   onNavigate: (view: AppView) => void;
@@ -12,7 +11,6 @@ interface TopBarProps {
 
 export function TopBar({
   view,
-  engineMode,
   trackCount,
   hasActiveTrack,
   onNavigate,
@@ -36,18 +34,21 @@ export function TopBar({
         )}
       </div>
 
-      {/* Minimal top-right bar: Native Engine pill (only in VOID-ENGINE), Now Playing, Library, Settings */}
+      {/* Minimal top-right bar: Add Song, Now Playing, Library, Settings */}
       <div className="flex items-center gap-2 pointer-events-auto">
-        {engineMode === 'native' && (
-          <div
-            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-[var(--border)] bg-[var(--bg-pill)] backdrop-blur-md text-[11px] tracking-[0.02em] text-[var(--fg-muted)] select-none"
-            title="window.voidAudio native Rust + Cavern engine detected"
-          >
-            <span className="w-1.5 h-1.5 rounded-full bg-[var(--fg)] shadow-[0_0_8px_var(--glow-rim)]" />
-            <span className="hidden sm:inline">Native Engine Active</span>
-            <span className="sm:hidden">Native</span>
-          </div>
-        )}
+        <button
+          type="button"
+          onClick={() => onNavigate('add')}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border transition-colors cursor-pointer backdrop-blur-md text-xs ${
+            view === 'add'
+              ? 'border-[var(--border-strong)] bg-[var(--bg-surface-hover)] text-[var(--fg)]'
+              : 'border-[var(--border)] bg-[var(--bg-pill)] hover:bg-[var(--bg-surface-hover)] hover:border-[var(--border-strong)] text-[var(--fg-muted)] hover:text-[var(--fg)]'
+          }`}
+          aria-label="Add Song"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          <span>Add Song</span>
+        </button>
 
         {hasActiveTrack && view !== 'player' && (
           <button

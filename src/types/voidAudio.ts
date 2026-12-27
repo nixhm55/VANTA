@@ -129,6 +129,7 @@ export type VoidUnsubscribe = () => void;
 export interface VoidPickFilesOptions {
   multiple?: boolean;
   directories?: boolean;
+  mode?: 'files' | 'folders' | 'both';
   extensions?: string[];
 }
 
@@ -137,6 +138,7 @@ export interface VoidAudioBridge {
   readonly atmosSupported?: boolean;
   readonly nativeAtmosSupported?: boolean;
   pickFiles?(options?: VoidPickFilesOptions): Promise<string[]>;
+  pickFolders?(options?: VoidPickFilesOptions): Promise<string[]>;
   play(request: VoidPlayRequest): Promise<void> | void;
   pause(): Promise<void> | void;
   resume(): Promise<void> | void;

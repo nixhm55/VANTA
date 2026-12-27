@@ -303,27 +303,33 @@ export function App() {
       let targetToPlay: Track = imported[0];
 
       setTracks((prev) => {
-        const existingByPath = new Map<string, Track>();
-        for (const t of prev) {
+        const next = [...prev];
+        const indexByPath = new Map<string, number>();
+        for (let i = 0; i < next.length; i += 1) {
+          const t = next[i];
           if (t.source.kind === 'native-path') {
-            existingByPath.set(t.source.path, t);
+            indexByPath.set(t.source.path, i);
           }
         }
-        const additions: Track[] = [];
+
         for (const item of imported) {
           if (item.source.kind === 'native-path') {
-            const existing = existingByPath.get(item.source.path);
-            if (existing) {
-              if (item === imported[0]) targetToPlay = existing;
+            const existingIdx = indexByPath.get(item.source.path);
+            if (existingIdx !== undefined) {
+              const existing = next[existingIdx];
+              const updated: Track = { ...item, id: existing.id };
+              next[existingIdx] = updated;
+              if (item === imported[0]) targetToPlay = updated;
               continue;
             }
+            indexByPath.set(item.source.path, next.length);
           }
-          additions.push(item);
+          next.push(item);
         }
-        return additions.length > 0 ? [...prev, ...additions] : prev;
+        return next;
       });
 
-      // Immediately open & play the first newly added track
+      // Immediately open & play the first newly added/updated track
       playTrackAndOpen(targetToPlay);
     },
     [playTrackAndOpen]
@@ -387,7 +393,6 @@ export function App() {
     <div className="min-h-dvh bg-[var(--bg)] text-[var(--fg)] selection:bg-[var(--invert-bg)] selection:text-[var(--invert-fg)]">
       <TopBar
         view={view}
-        engineMode={engine.mode}
         trackCount={tracks.length}
         hasActiveTrack={Boolean(activeTrack)}
         onNavigate={setView}
