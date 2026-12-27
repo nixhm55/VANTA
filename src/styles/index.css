@@ -223,3 +223,51 @@
 .vanta-cover-fade {
   animation: vanta-cover-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
+
+/* Slow-motion soft blur downward cascade for Library rows */
+@keyframes vanta-cascade-in {
+  from {
+    opacity: 0;
+    filter: blur(6px);
+    transform: translateY(-8px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translateY(0);
+  }
+}
+
+.vanta-cascade-row {
+  animation: vanta-cascade-in 500ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity, filter;
+}
+
+/* Matching slow-motion soft blur-fade entrance for Now Playing screen */
+@keyframes vanta-player-enter {
+  from {
+    opacity: 0;
+    filter: blur(6px);
+    transform: translateY(-8px) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0px);
+    transform: translateY(0) scale(1);
+  }
+}
+
+.vanta-player-enter {
+  animation: vanta-player-enter 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity, filter;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vanta-cascade-row,
+  .vanta-player-enter,
+  .vanta-cover-fade {
+    animation: none !important;
+    filter: none !important;
+    transform: none !important;
+  }
+}

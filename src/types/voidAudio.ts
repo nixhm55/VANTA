@@ -149,6 +149,7 @@ export interface VoidAudioBridge {
   preloadTrack?(path: string): Promise<void> | void;
   saveLibrary?(data: unknown): Promise<void> | void;
   loadLibrary?(): Promise<unknown>;
+  grantFolderAccess?(folderPath?: string): Promise<boolean | void> | void;
   setAtmosMode?(mode: VoidAtmosMode): Promise<void> | void;
   setAtmosEngine?(engine: VoidAtmosEngine): Promise<void> | void;
   setAtmosProfile?(profile: VoidAtmosProfile): Promise<void> | void;

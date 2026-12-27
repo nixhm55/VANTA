@@ -166,11 +166,34 @@ export function App() {
     };
   }, []);
 
-  const playTrackAndOpen = useCallback((track: Track) => {
-    setActiveTrackId(track.id);
-    setView('player');
-    void audioEngine.playTrack(track);
-  }, []);
+  const playTrackAndOpen = useCallback(
+    (track: Track) => {
+      const currentActive = tracksRef.current.find((t) => t.id === activeTrackIdRef.current);
+      const sameId = Boolean(activeTrackIdRef.current && track.id === activeTrackIdRef.current);
+      const samePath = Boolean(
+        track.source.kind === 'native-path' &&
+          currentActive?.source.kind === 'native-path' &&
+          track.source.path === currentActive.source.path
+      );
+      const engineSnap = audioEngine.getEngineSnapshot();
+      const alreadyLoadedInEngine =
+        (sameId || samePath) &&
+        engineSnap.activeTrackId === (currentActive?.id ?? track.id) &&
+        (engineSnap.status === 'playing' ||
+          engineSnap.status === 'paused' ||
+          engineSnap.status === 'loading');
+
+      if (alreadyLoadedInEngine) {
+        setView('player');
+        return;
+      }
+
+      setActiveTrackId(track.id);
+      setView('player');
+      void audioEngine.playTrack(track);
+    },
+    []
+  );
 
   const handleNext = useCallback(() => {
     if (tracks.length === 0) return;

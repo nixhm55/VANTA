@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   AlertCircle,
+  FolderKey,
   ListMusic,
   Loader2,
   MessageSquareQuote,
@@ -261,6 +262,12 @@ function ScrubbableSeekBar({
 
 type SidePanelMode = 'none' | 'lyrics' | 'queue';
 
+function getParentDirectory(filePath: string): string {
+  const trimmed = filePath.replace(/[\\/]+$/, '');
+  const idx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+  return idx > 0 ? trimmed.slice(0, idx) : '/';
+}
+
 export function PlayerPage({
   track,
   queue,
@@ -273,9 +280,19 @@ export function PlayerPage({
   onAttachLyrics,
 }: PlayerPageProps) {
   const [sidePanel, setSidePanel] = useState<SidePanelMode>('none');
+  const [grantingAccess, setGrantingAccess] = useState(false);
 
   const isPlaying = engine.status === 'playing';
   const isLoading = engine.status === 'loading';
+  const isPermissionError = Boolean(
+    engine.errorMessage && /operation not permitted|os error 1|\beperm\b/i.test(engine.errorMessage)
+  );
+  const canGrantFolderAccess = Boolean(
+    isPermissionError &&
+      track.source.kind === 'native-path' &&
+      typeof window !== 'undefined' &&
+      typeof window.voidAudio?.grantFolderAccess === 'function'
+  );
   const activeBadge =
     track.tier === 'atmos' || track.isAtmos
       ? resolveAtmosBadge(engine.liveCodec ?? track.codec, engine.liveSampleRate ?? track.sampleRate)
@@ -284,8 +301,24 @@ export function PlayerPage({
   const togglePanel = (target: 'lyrics' | 'queue') =>
     setSidePanel((curr) => (curr === target ? 'none' : target));
 
+  const handleGrantFolderAccess = async () => {
+    if (track.source.kind !== 'native-path' || !window.voidAudio?.grantFolderAccess) return;
+    const parentDir = getParentDirectory(track.source.path);
+    setGrantingAccess(true);
+    try {
+      const result = await window.voidAudio.grantFolderAccess(parentDir);
+      if (result !== false) {
+        await audioEngine.playTrack(track);
+      }
+    } catch (err) {
+      console.error('[VANTA] window.voidAudio.grantFolderAccess failed:', parentDir, err);
+    } finally {
+      setGrantingAccess(false);
+    }
+  };
+
   return (
-    <main className="relative min-h-dvh w-full flex items-center justify-center px-6 pt-20 pb-12 overflow-hidden">
+    <main className="vanta-player-enter relative min-h-dvh w-full flex items-center justify-center px-6 pt-20 pb-12 overflow-hidden">
       {/* Optional subtle monochrome soft ambience behind active cover */}
       {ambienceEnabled && (
         <div
@@ -344,23 +377,40 @@ export function PlayerPage({
           {engine.errorMessage && (
             <div
               role="alert"
-              className="w-full max-w-[360px] mt-4 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2.5 flex items-start gap-2.5 text-left"
+              className="w-full max-w-[360px] mt-4 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3.5 py-2.5 flex flex-col gap-2.5 text-left"
             >
-              <AlertCircle className="w-4 h-4 text-[var(--fg)] shrink-0 mt-0.5" />
-              <div className="flex-1 min-w-0">
-                <p className="text-xs text-[var(--fg-muted)] leading-relaxed break-words">
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="w-4 h-4 text-[var(--fg)] shrink-0 mt-0.5" />
+                <p className="text-xs text-[var(--fg-muted)] leading-relaxed break-words flex-1 min-w-0">
                   {engine.errorMessage}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => void audioEngine.playTrack(track)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--border)] hover:border-[var(--border-strong)] text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg)] transition-all active:scale-95 shrink-0 cursor-pointer"
-                aria-label="Retry playback"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>Retry</span>
-              </button>
+              <div className="flex items-center justify-end gap-2">
+                {canGrantFolderAccess && (
+                  <button
+                    type="button"
+                    disabled={grantingAccess}
+                    onClick={() => void handleGrantFolderAccess()}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--fg)] bg-[var(--invert-bg)] text-[var(--invert-fg)] text-[11px] font-medium transition-all active:scale-95 disabled:opacity-60 cursor-pointer"
+                  >
+                    {grantingAccess ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <FolderKey className="w-3 h-3" />
+                    )}
+                    <span>Grant Folder Access</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void audioEngine.playTrack(track)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--border)] hover:border-[var(--border-strong)] text-[11px] text-[var(--fg-muted)] hover:text-[var(--fg)] transition-all active:scale-95 shrink-0 cursor-pointer"
+                  aria-label="Retry playback"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Retry</span>
+                </button>
+              </div>
             </div>
           )}
 
